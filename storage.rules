@@ -1,0 +1,52 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && request.auth.token.role == 'admin';
+    }
+
+    // Teacher Verification Documents: STRICTLY PRIVATE (only owning teacher or active admin; NEVER public)
+    match /teacher-documents/{teacherId}/{allPaths=**} {
+      allow read: if isAdmin() || (isSignedIn() && request.auth.uid == teacherId);
+      allow write: if (isSignedIn() && request.auth.uid == teacherId)
+        && request.resource.size < 15 * 1024 * 1024;
+    }
+
+    // Profile Avatars
+    match /avatars/{userId}/{allPaths=**} {
+      allow read: if true;
+      allow write: if isSignedIn() && request.auth.uid == userId
+        && request.resource.size < 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
+    }
+
+    // Class & Course Learning Materials
+    match /learning-materials/{teacherId}/{allPaths=**} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin() || (isSignedIn() && request.auth.uid == teacherId && request.resource.size < 25 * 1024 * 1024);
+    }
+
+    match /class-materials/{teacherId}/{allPaths=**} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin() || (isSignedIn() && request.auth.uid == teacherId && request.resource.size < 25 * 1024 * 1024);
+    }
+
+    // Assignment Submissions (Strictly private to student owner, teachers & admins)
+    match /assignment-submissions/{studentId}/{allPaths=**} {
+      allow read: if isAdmin() || (isSignedIn() && (request.auth.uid == studentId || request.auth.token.role == 'teacher'));
+      allow write: if isSignedIn() && request.auth.uid == studentId && request.resource.size < 20 * 1024 * 1024;
+    }
+
+    // Chat Attachments (Scoped cleanly to authenticated participants)
+    match /chat-attachments/{conversationId}/{allPaths=**} {
+      allow read, write: if isSignedIn()
+        && firestore.exists(/databases/(default)/documents/conversation_participants/$(conversationId + '_' + request.auth.uid))
+        && request.resource.size < 15 * 1024 * 1024;
+    }
+  }
+}

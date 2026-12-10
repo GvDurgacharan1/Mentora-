@@ -1,0 +1,172 @@
+name: MENTORA Automated Testing Pipeline
+
+on:
+  push:
+    branches: [main, master, develop]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      run_android_emulator:
+        description: "Boot Android Emulator & Appium server for Stage 3 Mobile E2E"
+        required: false
+        default: "false"
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  automated-testing:
+    name: Web, Security, Mobile & Load QA (1,200+ Cases)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout MENTORA repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Setup Google Chrome for Selenium WebDriver
+        uses: browser-actions/setup-chrome@v1
+
+      - name: Setup k6 Load Testing CLI
+        uses: grafana/setup-k6-action@v1
+
+      - name: Install Web dependencies & build production Next.js app
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+
+      - name: Install Automated Testing Framework dependencies
+        working-directory: tests
+        run: npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+
+      - name: Verify Test Discovery Registry (>= 1,200 distinct cases, 0 duplicates)
+        working-directory: tests
+        run: npm run discover
+
+      - name: Prepare external Security Scanner outputs directory
+        run: mkdir -p tests/test-reports/scanners tests/test-reports/screenshots
+
+      # Stage 1: Selenium Web Frontend Testing (300+ Cases)
+      - name: "Stage 1: Selenium Web Frontend Testing"
+        id: stage_selenium
+        continue-on-error: true
+        working-directory: tests
+        env:
+          SELENIUM_HEADLESS: "true"
+        run: node test-utils/test-executor.js --category selenium
+
+      # Stage 2: Backend Vulnerability Testing & External DevSecOps Scanners (300+ Cases)
+      - name: "Stage 2A: Automated Backend Vulnerability Suite"
+        id: stage_vulnerability
+        continue-on-error: true
+        working-directory: tests
+        run: node test-utils/test-executor.js --category vulnerability
+
+      - name: "Stage 2B: Run npm audit across Web & Mobile"
+        continue-on-error: true
+        run: |
+          cd web && npm audit --json > ../tests/test-reports/scanners/web-npm-audit.json || true
+          cd ../mobile && npm audit --json > ../tests/test-reports/scanners/mobile-npm-audit.json || true
+
+      - name: "Stage 2C: Semgrep Static Application Security Analysis"
+        uses: returntocorp/semgrep-action@v1
+        continue-on-error: true
+        with:
+          config: p/security-audit p/nextjs p/owasp-top-ten
+
+      - name: "Stage 2D: Gitleaks Secret Scanning"
+        uses: gitleaks/gitleaks-action@v2
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: "Stage 2E: Trivy Filesystem & Dependency Vulnerability Scan"
+        uses: aquasecurity/trivy-action@0.29.0
+        continue-on-error: true
+        with:
+          scan-type: "fs"
+          scan-ref: "."
+          format: "sarif"
+          output: "tests/test-reports/scanners/trivy-results.sarif"
+          severity: "CRITICAL,HIGH,MEDIUM"
+
+      - name: "Stage 2F: OWASP Dependency-Check"
+        uses: dependency-check/Dependency-Check_Action@main
+        continue-on-error: true
+        with:
+          project: "MENTORA"
+          path: "."
+          format: "JSON"
+          out: "tests/test-reports/scanners/owasp-dependency-check"
+
+      # Stage 3: Appium Mobile Frontend Testing (300+ Cases)
+      - name: "Stage 3: Appium Mobile Frontend Testing (honest device check)"
+        id: stage_appium
+        continue-on-error: true
+        working-directory: tests
+        run: node test-utils/test-executor.js --category appium
+
+      # Stage 4: k6 Load & Performance Testing (300+ Cases)
+      - name: "Stage 4: Load and Performance Testing (k6 + HTTP SLA Engine)"
+        id: stage_load
+        continue-on-error: true
+        working-directory: tests
+        run: node test-utils/test-executor.js --category load
+
+      # Final Reports Generation (Preserved even on earlier stage failures)
+      - name: Generate 5 Excel Workbooks & Security Markdown Report
+        if: always()
+        working-directory: tests
+        run: npm run report
+
+      - name: Publish GitHub Actions Test Summary
+        if: always()
+        working-directory: tests
+        run: |
+          {
+            echo "## MENTORA Automated QA & Security Summary"
+            echo ""
+            echo "| Stage | Runner Outcome |"
+            echo "| :--- | :--- |"
+            echo "| Stage 1: Selenium | ${{ steps.stage_selenium.outcome }} |"
+            echo "| Stage 2: Vulnerability | ${{ steps.stage_vulnerability.outcome }} |"
+            echo "| Stage 3: Appium | ${{ steps.stage_appium.outcome }} |"
+            echo "| Stage 4: Load Testing | ${{ steps.stage_load.outcome }} |"
+            echo ""
+            echo '```text'
+            node test-utils/test-summary.js
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload 5 Excel Reports & Markdown Security Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mentora-excel-and-security-reports
+          path: |
+            tests/test-reports/*.xlsx
+            tests/test-reports/security-test-case-results.md
+          retention-days: 30
+
+      - name: Upload Failure Screenshots & Security Scanner Logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mentora-screenshots-and-scanner-logs
+          path: |
+            tests/test-reports/screenshots/
+            tests/test-reports/scanners/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Enforce Quality & Critical Security Gate
+        if: always()
+        working-directory: tests
+        run: node test-utils/test-summary.js --strict

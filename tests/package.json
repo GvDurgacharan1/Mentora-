@@ -1,0 +1,21 @@
+{
+  "name": "mentora-automated-testing",
+  "version": "1.0.0",
+  "description": "MENTORA 1,200+ Automated Test Framework (Selenium Web, Backend Vulnerability, Appium Mobile, k6 Load & Excel/Markdown Reporting)",
+  "private": true,
+  "scripts": {
+    "discover": "node test-utils/test-discovery.js --print",
+    "test": "node test-utils/test-executor.js --all",
+    "test:selenium": "node test-utils/test-executor.js --category selenium",
+    "test:vulnerability": "node test-utils/test-executor.js --category vulnerability",
+    "test:appium": "node test-utils/test-executor.js --category appium",
+    "test:load": "node test-utils/test-executor.js --category load",
+    "report": "node test-utils/report-generator.js",
+    "summary": "node test-utils/test-summary.js"
+  },
+  "dependencies": {
+    "exceljs": "^4.4.0",
+    "selenium-webdriver": "^4.28.1",
+    "webdriverio": "^9.12.0"
+  }
+}

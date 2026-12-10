@@ -1,0 +1,345 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function uid() {
+      return request.auth.uid;
+    }
+
+    function callerProfile() {
+      return get(/databases/$(database)/documents/profiles/$(uid())).data;
+    }
+
+    function isActiveAdmin() {
+      return isSignedIn() && (
+        request.auth.token.role == 'admin' ||
+        (exists(/databases/$(database)/documents/profiles/$(uid())) &&
+          callerProfile().role == 'admin' &&
+          callerProfile().status == 'active')
+      );
+    }
+
+    function isBookingParticipant(data) {
+      return isSignedIn() && (data.student_id == uid() || data.teacher_id == uid());
+    }
+
+    function isConversationParticipant(convId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/conversation_participants/$(convId + '_' + uid()));
+    }
+
+    // 1. profiles (Owner, admin, or public verified educator display summary; prevent role/status self-escalation)
+    match /profiles/{userId} {
+      allow read: if isActiveAdmin()
+        || (isSignedIn() && uid() == userId)
+        || (resource.data.role == 'teacher' && resource.data.status == 'active');
+      allow create: if false; // Created strictly via Server Admin SDK (/api/auth/register or bootstrap)
+      allow update: if isActiveAdmin() || (
+        isSignedIn()
+        && uid() == userId
+        && request.resource.data.role == resource.data.role
+        && request.resource.data.status == resource.data.status
+      );
+      allow delete: if false;
+    }
+
+    // 2. student_profiles (Student owner or admin only — protects student PII)
+    match /student_profiles/{studentId} {
+      allow read: if isActiveAdmin() || (isSignedIn() && uid() == studentId);
+      allow create, update: if isActiveAdmin() || (
+        isSignedIn() && uid() == studentId
+      );
+      allow delete: if isActiveAdmin();
+    }
+
+    // 3. teacher_profiles (Approved teachers discoverable publicly; owner cannot self-approve or alter commission)
+    match /teacher_profiles/{teacherId} {
+      allow read: if resource.data.verification_status == 'approved'
+        || isActiveAdmin()
+        || (isSignedIn() && uid() == teacherId);
+      allow create: if false;
+      allow update: if isActiveAdmin() || (
+        isSignedIn()
+        && uid() == teacherId
+        && request.resource.data.verification_status == resource.data.verification_status
+        && request.resource.data.commission_rate == resource.data.commission_rate
+        && request.resource.data.rating_avg == resource.data.rating_avg
+        && request.resource.data.review_count == resource.data.review_count
+      );
+      allow delete: if isActiveAdmin();
+    }
+
+    // 4. teacher_qualifications (Private to owning teacher + active admins — NEVER public)
+    match /teacher_qualifications/{qualId} {
+      allow read: if isActiveAdmin() || (isSignedIn() && resource.data.teacher_id == uid());
+      allow create: if isActiveAdmin() || (
+        isSignedIn()
+        && request.resource.data.teacher_id == uid()
+        && request.resource.data.verification_status == 'pending'
+      );
+      allow update: if isActiveAdmin();
+      allow delete: if isActiveAdmin() || (isSignedIn() && resource.data.teacher_id == uid());
+    }
+
+    // 5. teacher_verification_history
+    match /teacher_verification_history/{histId} {
+      allow read: if isActiveAdmin() || (isSignedIn() && resource.data.teacher_id == uid());
+      allow write: if isActiveAdmin();
+    }
+
+    // 6. subjects (Public read; admin write)
+    match /subjects/{subjectId} {
+      allow read: if true;
+      allow write: if isActiveAdmin();
+    }
+
+    // 7. teacher_subjects (Public read; owning teacher or admin write)
+    match /teacher_subjects/{tsId} {
+      allow read: if true;
+      allow create, update, delete: if isActiveAdmin() || (
+        isSignedIn() && (
+          (resource != null && resource.data.teacher_id == uid()) ||
+          (request.resource != null && request.resource.data.teacher_id == uid())
+        )
+      );
+    }
+
+    // 8. availability (Public read for slot rendering; owning teacher or admin write)
+    match /availability/{slotId} {
+      allow read: if true;
+      allow create, update, delete: if isActiveAdmin() || (
+        isSignedIn() && (
+          (resource != null && resource.data.teacher_id == uid()) ||
+          (request.resource != null && request.resource.data.teacher_id == uid())
+        )
+      );
+    }
+
+    // 9. bookings & booking_events & booking_locks (Created/updated atomically via Server APIs/Transactions)
+    match /bookings/{bookingId} {
+      allow read: if isActiveAdmin() || isBookingParticipant(resource.data);
+      allow write: if false; // Enforced strictly via transactional server booking API to prevent double-booking
+    }
+
+    match /booking_locks/{lockId} {
+      allow read, write: if false; // Internal server transaction lock only
+    }
+
+    match /booking_events/{eventId} {
+      allow read: if isActiveAdmin() || isBookingParticipant(resource.data);
+      allow write: if false;
+    }
+
+    // 10. payments, refunds, payouts, transaction_logs (Strict server-only financial mutations)
+    match /payments/{paymentId} {
+      allow read: if isActiveAdmin() || (
+        isSignedIn() && (resource.data.student_id == uid() || resource.data.teacher_id == uid())
+      );
+      allow write: if false; // Settled exclusively via server Razorpay/Stripe verification & webhooks
+    }
+
+    match /refunds/{refundId} {
+      allow read: if isActiveAdmin() || (
+        isSignedIn() && (resource.data.requested_by == uid() || resource.data.teacher_id == uid())
+      );
+      allow write: if false;
+    }
+
+    match /payouts/{payoutId} {
+      allow read: if isActiveAdmin() || (isSignedIn() && resource.data.teacher_id == uid());
+      allow write: if false;
+    }
+
+    match /transaction_logs/{logId} {
+      allow read: if isActiveAdmin() || (isSignedIn() && resource.data.user_id == uid());
+      allow write: if false; // Immutable audit ledger managed only by server Admin SDK
+    }
+
+    // 11. conversations, conversation_participants, messages
+    match /conversations/{convId} {
+      allow read: if isActiveAdmin() || isConversationParticipant(convId);
+      allow create: if isActiveAdmin();
+      allow update: if isActiveAdmin() || (
+        isConversationParticipant(convId)
+        && request.resource.data.student_id == resource.data.student_id
+        && request.resource.data.teacher_id == resource.data.teacher_id
+      );
+      allow delete: if isActiveAdmin();
+    }
+
+    match /conversation_participants/{cpId} {
+      allow read: if isActiveAdmin() || (isSignedIn() && resource.data.user_id == uid());
+      allow create, delete: if isActiveAdmin();
+      allow update: if isActiveAdmin() || (
+        isSignedIn()
+        && resource.data.user_id == uid()
+        && request.resource.data.user_id == resource.data.user_id
+        && request.resource.data.conversation_id == resource.data.conversation_id
+      );
+    }
+
+    match /messages/{msgId} {
+      allow read: if isActiveAdmin() || isConversationParticipant(resource.data.conversation_id);
+      allow create: if isSignedIn()
+        && request.resource.data.sender_id == uid()
+        && isConversationParticipant(request.resource.data.conversation_id);
+      allow update: if isActiveAdmin() || isConversationParticipant(resource.data.conversation_id);
+      allow delete: if isActiveAdmin();
+    }
+
+    // 12. classes & attendance
+    match /classes/{classId} {
+      allow read: if isActiveAdmin() || isBookingParticipant(resource.data);
+      allow update: if isActiveAdmin() || (isSignedIn() && resource.data.teacher_id == uid());
+      allow create, delete: if isActiveAdmin();
+    }
+
+    match /attendance/{attId} {
+      allow read: if isActiveAdmin() || isBookingParticipant(resource.data);
+      allow write: if isActiveAdmin() || (
+        isSignedIn() && (
+          (request.resource != null && request.resource.data.teacher_id == uid()) ||
+          (resource != null && resource.data.teacher_id == uid())
+        )
+      );
+    }
+
+    // 13. learning_materials, assignments, assignment_submissions
+    match /learning_materials/{matId} {
+      allow read: if isSignedIn();
+      allow create, update, delete: if isActiveAdmin() || (
+        isSignedIn() && (
+          (request.resource != null && request.resource.data.teacher_id == uid()) ||
+          (resource != null && resource.data.teacher_id == uid())
+        )
+      );
+    }
+
+    match /assignments/{assignId} {
+      allow read: if isSignedIn() && (
+        isActiveAdmin() || resource.data.teacher_id == uid() || resource.data.student_id == uid() || resource.data.student_id == null
+      );
+      allow create, update, delete: if isActiveAdmin() || (
+        isSignedIn() && (
+          (request.resource != null && request.resource.data.teacher_id == uid()) ||
+          (resource != null && resource.data.teacher_id == uid())
+        )
+      );
+    }
+
+    match /assignment_submissions/{subId} {
+      allow read: if isActiveAdmin() || (
+        isSignedIn() && (resource.data.student_id == uid() || resource.data.teacher_id == uid())
+      );
+      allow create: if isSignedIn() && request.resource.data.student_id == uid();
+      allow update: if isActiveAdmin() || (
+        isSignedIn() && (resource.data.student_id == uid() || resource.data.teacher_id == uid())
+      );
+      allow delete: if isActiveAdmin();
+    }
+
+    // 14. reviews, favorites, notifications, complaints, subscriptions
+    match /reviews/{reviewId} {
+      allow read: if resource.data.is_hidden == false || isActiveAdmin() || (
+        isSignedIn() && (resource.data.student_id == uid() || resource.data.teacher_id == uid())
+      );
+      allow create: if isActiveAdmin(); // Enforced strictly via /api/reviews (submitReviewAtomic requires completed booking)
+      allow update: if isActiveAdmin() || (
+        isSignedIn() && resource.data.student_id == uid()
+        && request.resource.data.booking_id == resource.data.booking_id
+        && request.resource.data.teacher_id == resource.data.teacher_id
+      );
+      allow delete: if isActiveAdmin();
+    }
+
+    match /favorites/{favId} {
+      allow read: if isActiveAdmin() || (isSignedIn() && resource.data.student_id == uid());
+      allow create, delete: if isActiveAdmin() || (
+        isSignedIn() && (
+          (request.resource != null && request.resource.data.student_id == uid()) ||
+          (resource != null && resource.data.student_id == uid())
+        )
+      );
+    }
+
+    match /notifications/{notifId} {
+      allow read, update: if isActiveAdmin() || (isSignedIn() && resource.data.user_id == uid());
+      allow create, delete: if isActiveAdmin();
+    }
+
+    match /complaints/{compId} {
+      allow read: if isActiveAdmin() || (isSignedIn() && resource.data.reporter_id == uid());
+      allow create: if isSignedIn() && request.resource.data.reporter_id == uid();
+      allow update, delete: if isActiveAdmin();
+    }
+
+    match /subscription_plans/{planId} {
+      allow read: if true;
+      allow write: if isActiveAdmin();
+    }
+
+    match /subscriptions/{subId} {
+      allow read: if isActiveAdmin() || (isSignedIn() && resource.data.user_id == uid());
+      allow write: if false; // Managed cleanly via verified subscription checkout
+    }
+
+    // 15. announcements, system_settings, audit_logs, push_tokens, AI collections
+    match /announcements/{annId} {
+      allow read: if resource.data.is_published == true || isActiveAdmin();
+      allow write: if isActiveAdmin();
+    }
+
+    match /system_settings/{key} {
+      allow read: if key in ['cms_homepage_content', 'booking_policy', 'video_classroom', 'ai_assistant_config'] || isActiveAdmin();
+      allow write: if isActiveAdmin();
+    }
+
+    match /audit_logs/{logId} {
+      allow read: if isActiveAdmin();
+      allow write: if false; // Server-only immutable audit log
+    }
+
+    match /push_tokens/{tokenId} {
+      allow read, write: if isSignedIn() && (
+        (resource != null && resource.data.user_id == uid()) ||
+        (request.resource != null && request.resource.data.user_id == uid())
+      );
+    }
+
+    match /ai_chat_messages/{msgId} {
+      allow read, write: if isActiveAdmin() || (
+        isSignedIn() && (
+          (resource != null && resource.data.user_id == uid()) ||
+          (request.resource != null && request.resource.data.user_id == uid())
+        )
+      );
+    }
+
+    match /ai_study_plans/{planId} {
+      allow read, write: if isActiveAdmin() || (
+        isSignedIn() && (
+          (resource != null && resource.data.user_id == uid()) ||
+          (request.resource != null && request.resource.data.user_id == uid())
+        )
+      );
+    }
+
+    match /ai_learning_objectives/{objId} {
+      allow read, write: if isActiveAdmin() || (
+        isSignedIn() && (
+          (resource != null && resource.data.user_id == uid()) ||
+          (request.resource != null && request.resource.data.user_id == uid())
+        )
+      );
+    }
+
+    match /contact_messages/{msgId} {
+      allow read: if isActiveAdmin();
+      allow write: if false;
+    }
+  }
+}

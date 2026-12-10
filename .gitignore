@@ -1,0 +1,42 @@
+# Dependencies
+node_modules/
+tests/node_modules/
+tests/test-reports/screenshots/
+tests/test-reports/.cache/
+.pnp
+.pnp.js
+
+# Next.js
+web/.next/
+web/out/
+web/build/
+
+# Expo / React Native
+mobile/.expo/
+mobile/dist/
+mobile/web-build/
+*.jks
+*.p8
+*.p12
+*.key
+*.mobileprovision
+*.orig.*
+
+# Android / Gradle
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+*.iml
+.idea/
+
+# Env files
+.env
+.env.local
+.env.*.local
+*.env
+
+# OS & Logs
+.DS_Store
+Thumbs.db
+*.log
