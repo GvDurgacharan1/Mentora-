@@ -51,7 +51,7 @@ c:\Mentora\
    cd c:\Mentora\web
    npm run provision:admin -- --email admin@mentora.edu --password "StrongAdminPassword!1" --name "Mentora Admin"
    ```
-   Admins sign in through the protected `/admin/login` portal (and can enable optional TOTP/authenticator 2FA in Settings).
+   Admins use the shared `/login` page; after Firebase verifies their active admin role, they are sent to the admin dashboard. Legacy `/admin/login` links redirect to the shared sign-in page. Admins can enable optional TOTP/authenticator 2FA in Settings.
 7. **Seed Subjects, Subscription Plans & Development Demo Users:**
    ```powershell
    cd c:\Mentora\web

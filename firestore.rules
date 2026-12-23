@@ -16,7 +16,8 @@ service cloud.firestore {
 
     function isActiveAdmin() {
       return isSignedIn() && (
-        request.auth.token.role == 'admin' ||
+        (request.auth.token.get('role', '') == 'admin' &&
+          request.auth.token.get('status', '') == 'active') ||
         (exists(/databases/$(database)/documents/profiles/$(uid())) &&
           callerProfile().role == 'admin' &&
           callerProfile().status == 'active')
@@ -29,7 +30,10 @@ service cloud.firestore {
 
     function isConversationParticipant(convId) {
       return isSignedIn() &&
-        exists(/databases/$(database)/documents/conversation_participants/$(convId + '_' + uid()));
+        (exists(/databases/$(database)/documents/conversation_participants/$(convId + '_' + uid())) ||
+          (exists(/databases/$(database)/documents/conversations/$(convId)) &&
+            (get(/databases/$(database)/documents/conversations/$(convId)).data.student_id == uid() ||
+              get(/databases/$(database)/documents/conversations/$(convId)).data.teacher_id == uid())));
     }
 
     // 1. profiles (Owner, admin, or public verified educator display summary; prevent role/status self-escalation)
@@ -161,10 +165,12 @@ service cloud.firestore {
 
     // 11. conversations, conversation_participants, messages
     match /conversations/{convId} {
-      allow read: if isActiveAdmin() || isConversationParticipant(convId);
+      allow read: if isActiveAdmin() || (isSignedIn() &&
+        (resource.data.student_id == uid() || resource.data.teacher_id == uid()));
       allow create: if isActiveAdmin();
       allow update: if isActiveAdmin() || (
-        isConversationParticipant(convId)
+        isSignedIn()
+        && (resource.data.student_id == uid() || resource.data.teacher_id == uid())
         && request.resource.data.student_id == resource.data.student_id
         && request.resource.data.teacher_id == resource.data.teacher_id
       );

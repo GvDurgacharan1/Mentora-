@@ -70,7 +70,7 @@
 ### Admin Portal (`/admin/*`)
 | Screen | Route |
 | :--- | :--- |
-| Admin Login | `/admin/login` (role-checked sign-in; no self-register) |
+| Admin Login | Shared `/login` (role-checked sign-in; no self-register; legacy `/admin/login` redirects here) |
 | Dashboard | `/admin/dashboard` |
 | User Management | `/admin/users` |
 | Student Management | `/admin/students` |
