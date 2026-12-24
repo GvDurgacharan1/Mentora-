@@ -42,11 +42,11 @@ export default async function TeacherDashboardPage() {
     ),
   ]);
 
-  const bookings = await hydrateBookings(db, rawBookings);
   const paidPayments = payments.filter((p) => p.status === "paid");
-  const pendingRequests = bookings.filter((b) => ["pending", "rescheduled"].includes(b.status));
+  const pendingRequests = rawBookings.filter((b) => ["pending", "rescheduled"].includes(b.status));
+  const displayPendingRequests = await hydrateBookings(db, pendingRequests.slice(0, 3), { includeEvents: false });
   const netEarnings = paidPayments.reduce((sum, p) => sum + Number(p.teacher_payout), 0);
-  const uniqueStudents = new Set(bookings.map((b) => b.student_id)).size;
+  const uniqueStudents = new Set(rawBookings.map((b) => b.student_id)).size;
 
   const monthlyMap = new Map<string, { gross: number; net: number }>();
   paidPayments.forEach((p) => {
@@ -159,9 +159,9 @@ export default async function TeacherDashboardPage() {
           subtitle="Breakdown across student booking states"
           segments={[
             { label: "Pending", value: pendingRequests.length, color: "#F59E0B" },
-            { label: "Confirmed", value: bookings.filter((b) => b.status === "confirmed").length, color: "#2563EB" },
-            { label: "Completed", value: bookings.filter((b) => b.status === "completed").length, color: "#10B981" },
-            { label: "Cancelled", value: bookings.filter((b) => ["cancelled", "rejected"].includes(b.status)).length, color: "#EF4444" },
+            { label: "Confirmed", value: rawBookings.filter((b) => b.status === "confirmed").length, color: "#2563EB" },
+            { label: "Completed", value: rawBookings.filter((b) => b.status === "completed").length, color: "#10B981" },
+            { label: "Cancelled", value: rawBookings.filter((b) => ["cancelled", "rejected"].includes(b.status)).length, color: "#EF4444" },
           ]}
         />
       </div>
@@ -176,7 +176,7 @@ export default async function TeacherDashboardPage() {
             <EmptyState icon={ShieldCheck} title="No pending requests" description="New student booking requests appear here for your approval." />
           ) : (
             <div className="space-y-3">
-              {pendingRequests.slice(0, 3).map((b) => (
+              {displayPendingRequests.map((b) => (
                 <div key={b.id} className="flex items-center justify-between rounded-xl border border-slate-100 p-3.5 dark:border-slate-800">
                   <div>
                     <div className="text-sm font-bold">{b.student?.full_name || "Student"} — {b.subjects?.name}</div>

@@ -17,7 +17,7 @@ const dedupePerRequest =
     ? cache
     : <T extends () => Promise<VerifiedSessionContext>>(fn: T) => fn;
 
-async function resolveSessionContext(bearerToken: string | null): Promise<VerifiedSessionContext> {
+async function resolveSessionContext(idToken: string | null): Promise<VerifiedSessionContext> {
   const adminAuth = getAdminAuth();
   const adminDb = getAdminDb();
 
@@ -33,9 +33,9 @@ async function resolveSessionContext(bearerToken: string | null): Promise<Verifi
 
   let decoded: { uid: string; email?: string; email_verified?: boolean } | null = null;
 
-  if (bearerToken) {
+  if (idToken) {
     try {
-      decoded = await adminAuth.verifyIdToken(bearerToken, false);
+      decoded = await adminAuth.verifyIdToken(idToken, true);
     } catch {
       decoded = null;
     }
@@ -46,7 +46,7 @@ async function resolveSessionContext(bearerToken: string | null): Promise<Verifi
       const cookieStore = await cookies();
       const sessionCookie = cookieStore.get(SESSION_COOKIE_NAME)?.value;
       if (sessionCookie) {
-        decoded = await adminAuth.verifySessionCookie(sessionCookie, false);
+        decoded = await adminAuth.verifySessionCookie(sessionCookie, true);
       }
     } catch {
       decoded = null;

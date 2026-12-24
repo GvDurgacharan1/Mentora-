@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
   Alert,
+  Image,
   Linking,
   Modal,
+  PanResponder,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -84,13 +86,11 @@ const roleMenus: Record<Role, MenuItem[]> = {
     { label: "Payments", icon: CreditCard, path: "/student/payments", nativePath: "/(student)/profile?section=payments" },
     { label: "Reviews", icon: Star, path: "/student/reviews", nativePath: "/(student)/profile" },
     { label: "Notifications", icon: Bell, path: "/student/notifications", nativePath: "/(student)/notifications" },
-    { label: "Profile", icon: UserRound, path: "/student/profile", nativePath: "/(student)/profile" },
     { label: "Settings", icon: Settings, path: "/student/settings", nativePath: "/(student)/profile?section=settings" },
     { label: "Support", icon: HelpCircle, path: "/student/support", nativePath: "/(student)/profile?section=support" },
   ],
   teacher: [
     { label: "Dashboard", icon: LayoutDashboard, path: "/teacher/dashboard", nativePath: "/(teacher)" },
-    { label: "My Profile", icon: UserRound, path: "/teacher/profile", nativePath: "/(teacher)/profile" },
     { label: "My Subjects", icon: BookOpen, path: "/teacher/subjects", nativePath: "/(teacher)/setup" },
     { label: "Availability", icon: Clock3, path: "/teacher/availability", nativePath: "/(teacher)/setup" },
     { label: "Booking Requests", icon: CalendarCheck, path: "/teacher/requests", nativePath: "/(teacher)" },
@@ -98,6 +98,7 @@ const roleMenus: Record<Role, MenuItem[]> = {
     { label: "My Students", icon: Users, path: "/teacher/students" },
     { label: "My Classes", icon: Video, path: "/teacher/classes", nativePath: "/(teacher)/classes" },
     { label: "Messages", icon: MessageSquare, path: "/teacher/messages", nativePath: "/(teacher)/messages" },
+    { label: "AI Teaching Assistant", icon: Sparkles, path: "/teacher/ai", nativePath: "/(teacher)/ai" },
     { label: "Learning Materials", icon: FileText, path: "/teacher/materials" },
     { label: "Assignments", icon: ClipboardList, path: "/teacher/assignments" },
     { label: "Earnings", icon: DollarSign, path: "/teacher/earnings", nativePath: "/(teacher)/earnings" },
@@ -154,16 +155,19 @@ export function PortalShell({ role }: { role: Role }) {
   const { profile, user, signOut } = useAuth();
   const { colors } = useMentoraTheme();
   const insets = useSafeAreaInsets();
-  const { width } = useWindowDimensions();
+  const { width, height } = useWindowDimensions();
   const pathname = usePathname();
   const routeParams = useLocalSearchParams<{ section?: string; tab?: string }>();
   const [menuOpen, setMenuOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [notifications, setNotifications] = useState<NotificationRow[]>([]);
+  const [assistantPosition, setAssistantPosition] = useState<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
     if (!profile?.id) {
+      // This branch clears user-scoped data when the external auth profile disappears.
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setNotifications([]);
       return;
     }
@@ -245,6 +249,19 @@ export function PortalShell({ role }: { role: Role }) {
   );
   const pageName = activeMenuItem?.label || pathname.split("/").filter(Boolean).pop()?.replace(/-/g, " ") || "Dashboard";
 
+  const assistantPanResponder = useMemo(() => PanResponder.create({
+    onMoveShouldSetPanResponder: (_event, gesture) => Math.abs(gesture.dx) + Math.abs(gesture.dy) > 7,
+    onPanResponderMove: (_event, gesture) => {
+      const maxX = Math.max(8, width - 64);
+      const maxY = Math.max(insets.top + 64, height - insets.bottom - 64);
+      setAssistantPosition({
+        x: Math.max(8, Math.min(maxX, gesture.moveX - 29)),
+        y: Math.max(insets.top + 64, Math.min(maxY, gesture.moveY - 29)),
+      });
+    },
+    onPanResponderRelease: () => undefined,
+  }), [height, insets.bottom, insets.top, width]);
+
   return (
     <View style={{ flex: 1, backgroundColor: colors.background }}>
       <View style={[styles.header, { backgroundColor: colors.surface, borderBottomColor: colors.border, paddingTop: insets.top + 7 }]}>
@@ -281,14 +298,32 @@ export function PortalShell({ role }: { role: Role }) {
             accessibilityRole="button"
             accessibilityLabel="Open profile menu"
             onPress={() => setProfileOpen(true)}
-            style={[styles.avatar, { backgroundColor: colors.primary }]}
+            style={[styles.avatar, { backgroundColor: colors.primary, overflow: "hidden" }]}
           >
-            <Text style={styles.avatarText}>{initials}</Text>
+            {profile?.avatar_url ? <Image source={{ uri: profile.avatar_url }} style={{ width: "100%", height: "100%" }} /> : <Text style={styles.avatarText}>{initials}</Text>}
           </Pressable>
         </View>
       </View>
 
       <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.background } }} />
+
+      {role !== "admin" && (
+        <Pressable
+          {...assistantPanResponder.panHandlers}
+          accessibilityRole="button"
+          accessibilityLabel="Open draggable MENTORA AI assistant"
+          onPress={() => router.push((role === "student" ? "/(student)/ai" : "/(teacher)/ai") as never)}
+          style={[
+            styles.floatingAiButton,
+            { backgroundColor: colors.primary, borderColor: colors.surface, shadowColor: colors.primary },
+            assistantPosition
+              ? { left: assistantPosition.x, top: assistantPosition.y, right: undefined, bottom: undefined }
+              : { right: 18, bottom: insets.bottom + 86 },
+          ]}
+        >
+          <Sparkles size={23} color="#FFFFFF" />
+        </Pressable>
+      )}
 
       <Modal visible={menuOpen} animationType="fade" transparent onRequestClose={() => setMenuOpen(false)}>
         <View style={styles.modalRoot}>
@@ -327,19 +362,6 @@ export function PortalShell({ role }: { role: Role }) {
                 );
               })}
             </ScrollView>
-            <Pressable
-              onPress={() => { setMenuOpen(false); setProfileOpen(true); }}
-              style={[styles.menuProfileButton, { borderTopColor: colors.border }]}
-            >
-              <View style={[styles.avatar, styles.smallAvatar, { backgroundColor: colors.primary }]}>
-                <Text style={styles.avatarText}>{initials}</Text>
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.profileName, { color: colors.text }]} numberOfLines={1}>{profile?.full_name || "Account"}</Text>
-                <Text style={[styles.profileEmail, { color: colors.textMuted }]} numberOfLines={1}>{profile?.email || role}</Text>
-              </View>
-              <ChevronRight size={18} color={colors.textMuted} />
-            </Pressable>
           </View>
         </View>
       </Modal>
@@ -400,7 +422,9 @@ export function PortalShell({ role }: { role: Role }) {
           <Pressable style={StyleSheet.absoluteFill} onPress={() => setProfileOpen(false)} accessibilityLabel="Close profile menu" />
           <View style={[styles.profilePopup, { width: Math.min(width - 24, 430), backgroundColor: colors.surface, borderColor: colors.border, marginTop: insets.top + 50 }]}>
             <View style={styles.profilePopupHeader}>
-              <View style={[styles.avatar, { backgroundColor: colors.primary }]}><Text style={styles.avatarText}>{initials}</Text></View>
+              <View style={[styles.avatar, { backgroundColor: colors.primary, overflow: "hidden" }]}>
+                {profile?.avatar_url ? <Image source={{ uri: profile.avatar_url }} style={{ width: "100%", height: "100%" }} /> : <Text style={styles.avatarText}>{initials}</Text>}
+              </View>
               <View style={{ flex: 1 }}>
                 <Text style={[styles.profileName, { color: colors.text }]} numberOfLines={1}>{profile?.full_name || "MENTORA User"}</Text>
                 <Text style={[styles.profileEmail, { color: colors.textMuted }]} numberOfLines={1}>{profile?.email}</Text>
@@ -462,7 +486,6 @@ const styles = StyleSheet.create({
   menuItemText: { flex: 1, marginLeft: 11, fontSize: 13, fontWeight: "600" },
   webTag: { borderWidth: 1, borderRadius: 5, paddingHorizontal: 5, paddingVertical: 2, fontSize: 8, fontWeight: "800", marginRight: 5 },
   menuCount: { fontSize: 11, fontWeight: "800", marginHorizontal: 5 },
-  menuProfileButton: { paddingTop: 12, borderTopWidth: 1, flexDirection: "row", alignItems: "center", gap: 9 },
   profileName: { fontWeight: "800", fontSize: 13 },
   profileEmail: { fontSize: 11, marginTop: 2 },
   popup: { width: "100%", maxWidth: 460, borderWidth: 1, borderRadius: 18, overflow: "hidden", alignSelf: "center", elevation: 12 },
@@ -484,5 +507,6 @@ const styles = StyleSheet.create({
   profileAction: { minHeight: 46, flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 5 },
   profileActionText: { flex: 1, fontSize: 13, fontWeight: "600" },
   signOutAction: { marginTop: 5, borderTopWidth: 1, paddingTop: 8 },
+  floatingAiButton: { position: "absolute", zIndex: 35, width: 58, height: 58, borderRadius: 29, borderWidth: 2, alignItems: "center", justifyContent: "center", elevation: 10, shadowOpacity: 0.3, shadowRadius: 14, shadowOffset: { width: 0, height: 6 } },
 });
 

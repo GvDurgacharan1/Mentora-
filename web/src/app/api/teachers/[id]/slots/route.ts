@@ -9,6 +9,9 @@ export async function GET(
   context: { params: Promise<{ id: string }> }
 ) {
   const { id } = await context.params;
+  if (!id || id.length > 128 || id.includes("..") || !/^[a-zA-Z0-9._-]+$/.test(id)) {
+    return NextResponse.json({ error: "Invalid teacher identifier" }, { status: 400 });
+  }
   const db = getAdminDb();
   if (!db) {
     return NextResponse.json({ error: "Firebase Admin SDK is not configured" }, { status: 503 });

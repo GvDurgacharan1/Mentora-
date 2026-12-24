@@ -105,7 +105,7 @@ describe("MENTORA Real-Time Class Access & Notification Security", () => {
       uid: "intruder-1",
       email: "i@x.com",
       emailVerified: true,
-      profile: { id: "intruder-1", role: "student", full_name: "Intruder", email: "i@x.com" },
+      profile: { id: "intruder-1", role: "student", status: "active", full_name: "Intruder", email: "i@x.com" },
     };
     const forbidden = await classAccessGet(new Request("http://localhost:3000/api/classes/c1/access"), {
       params: Promise.resolve({ id: "c1" }),
@@ -118,7 +118,7 @@ describe("MENTORA Real-Time Class Access & Notification Security", () => {
       uid: "stu-1",
       email: "alice@mentora.edu",
       emailVerified: true,
-      profile: { id: "stu-1", role: "student", full_name: "Alice", email: "alice@mentora.edu" },
+      profile: { id: "stu-1", role: "student", status: "active", full_name: "Alice", email: "alice@mentora.edu" },
     };
     const okRes = await classAccessGet(new Request("http://localhost:3000/api/classes/c1/access"), {
       params: Promise.resolve({ id: "c1" }),
@@ -173,6 +173,9 @@ describe("MENTORA Real-Time Class Access & Notification Security", () => {
 
   it("POST /api/notifications/dispatch enforces conversation_participants authorization & dispatches FCM", async () => {
     const db = createCommsDb({
+      conversations: {
+        "conv_stu-1_tch-1": { id: "conv_stu-1_tch-1", student_id: "stu-1", teacher_id: "tch-1" },
+      },
       conversation_participants: {
         "conv_stu-1_tch-1_stu-1": { conversation_id: "conv_stu-1_tch-1", user_id: "stu-1" },
       },

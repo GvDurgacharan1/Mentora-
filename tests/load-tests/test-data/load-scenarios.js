@@ -9,7 +9,7 @@ const TARGET_ENDPOINTS = [
   { name: "Login Page SSR", subCategory: "Login Performance", method: "GET", path: "/login", allowedStatuses: [200] },
   { name: "Student Registration SSR", subCategory: "Registration Performance", method: "GET", path: "/register/student", allowedStatuses: [200] },
   { name: "Teacher Registration SSR", subCategory: "Registration Performance", method: "GET", path: "/register/teacher", allowedStatuses: [200] },
-  { name: "Admin Login SSR", subCategory: "Authentication Under Load", method: "GET", path: "/admin/login", allowedStatuses: [200] },
+  { name: "Admin Login SSR", subCategory: "Authentication Under Load", method: "GET", path: "/admin/login", allowedStatuses: [200, 307] },
   { name: "Help Centre Interactive SSR", subCategory: "UI & Dashboard Loading", method: "GET", path: "/help-centre", allowedStatuses: [200] },
   { name: "Onboarding Carousel SSR", subCategory: "UI & Dashboard Loading", method: "GET", path: "/onboarding", allowedStatuses: [200] },
   { name: "Cancellation Policy Page", subCategory: "Policy Delivery", method: "GET", path: "/cancellation-policy", allowedStatuses: [200] },

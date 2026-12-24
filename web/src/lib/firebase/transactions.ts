@@ -129,8 +129,10 @@ export async function createNotificationTx(
 /**
  * Ensures deterministic 1-to-1 conversation + conversation_participants documents.
  */
-export function buildConversationId(studentId: string, teacherId: string): string {
-  return `conv_${studentId}_${teacherId}`;
+export function buildConversationId(studentId: string, teacherId: string, bookingId?: string | null): string {
+  return bookingId
+    ? `conv_${studentId}_${teacherId}_booking_${bookingId}`
+    : `conv_${studentId}_${teacherId}`;
 }
 
 async function ensureConversationInTx(
@@ -140,7 +142,7 @@ async function ensureConversationInTx(
   teacherId: string,
   bookingId: string | null
 ) {
-  const convId = buildConversationId(studentId, teacherId);
+  const convId = buildConversationId(studentId, teacherId, bookingId);
   const convRef = db.collection(COLLECTIONS.CONVERSATIONS).doc(convId);
   const participantRefs = [studentId, teacherId].map((uid) =>
     db.collection(COLLECTIONS.CONVERSATION_PARTICIPANTS).doc(`${convId}_${uid}`)
@@ -160,11 +162,10 @@ async function ensureConversationInTx(
       booking_id: bookingId,
       last_message_at: now,
       last_message_preview: "Session confirmed — start chatting here.",
+      chat_locked: false,
       created_at: now,
       updated_at: now,
     });
-  } else if (bookingId) {
-    tx.update(convRef, { booking_id: bookingId, updated_at: now });
   }
 
   const participants = [
@@ -718,6 +719,11 @@ export async function cancelBookingAtomic(
     );
     const classRef = db.collection(COLLECTIONS.CLASSES).doc(`cls_${bookingId}`);
     const classSnap = await tx.get(classRef);
+    const conversationRefs = [
+      db.collection(COLLECTIONS.CONVERSATIONS).doc(buildConversationId(booking.student_id, booking.teacher_id, bookingId)),
+      db.collection(COLLECTIONS.CONVERSATIONS).doc(buildConversationId(booking.student_id, booking.teacher_id)),
+    ];
+    const conversationSnaps = await Promise.all(conversationRefs.map((ref) => tx.get(ref)));
 
     const payData = paySnap.exists ? (paySnap.data() as Payment) : null;
     const paidAmount = payData && payData.status === "paid" ? Number(payData.amount) : 0;
@@ -757,6 +763,9 @@ export async function cancelBookingAtomic(
     if (classSnap.exists) {
       tx.update(classRef, { status: "cancelled", updated_at: now });
     }
+    conversationSnaps.forEach((snap) => {
+      if (snap.exists) tx.update(snap.ref, { chat_locked: true, chat_lock_reason: "This class was cancelled.", updated_at: now });
+    });
 
     if (payData && payData.status === "paid" && refundAmount > 0) {
       if (!existingRefundSnap?.exists) {
@@ -1534,16 +1543,23 @@ export async function completeClassAtomic(
         bookingRef: db.collection(COLLECTIONS.BOOKINGS).doc(data.booking_id),
         studentRef: db.collection(COLLECTIONS.STUDENT_PROFILES).doc(data.student_id),
         attendanceRef: db.collection(COLLECTIONS.ATTENDANCE).doc(`att_${doc.id}_${data.student_id}`),
+        conversationRefs: [
+          db.collection(COLLECTIONS.CONVERSATIONS).doc(buildConversationId(data.student_id, teacherId, data.booking_id)),
+          db.collection(COLLECTIONS.CONVERSATIONS).doc(buildConversationId(data.student_id, teacherId)),
+        ],
       };
     });
+    const conversationRefs = members.flatMap((member) => member.conversationRefs);
     const reads = await Promise.all([
       ...members.map((member) => tx.get(member.bookingRef)),
       ...members.map((member) => tx.get(member.studentRef)),
       tx.get(db.collection(COLLECTIONS.TEACHER_PROFILES).doc(teacherId)),
+      ...conversationRefs.map((ref) => tx.get(ref)),
     ]);
     const bookingSnaps = reads.slice(0, members.length);
     const studentSnaps = reads.slice(members.length, members.length * 2);
-    const teacherSnap = reads[reads.length - 1];
+    const teacherSnap = reads[members.length * 2];
+    const conversationSnaps = reads.slice(members.length * 2 + 1);
     const now = new Date().toISOString();
     const finalSummary = sessionSummary.trim() || "Session completed.";
     const presenceByStudent = new Map<string, { total_seconds: number; joined_at?: string | null }>();
@@ -1604,6 +1620,16 @@ export async function completeClassAtomic(
         session_summary: finalSummary,
         updated_at: now,
       });
+      for (const conversationRef of member.conversationRefs) {
+        const conversationSnap = conversationSnaps.find((snap) => snap.ref.path === conversationRef.path);
+        if (conversationSnap?.exists) {
+          tx.update(conversationRef, {
+            chat_locked: true,
+            chat_lock_reason: "This class is complete. Book another class with this teacher to open a new chat.",
+            updated_at: now,
+          });
+        }
+      }
       tx.set(member.attendanceRef, {
         id: member.attendanceRef.id,
         class_id: member.id,

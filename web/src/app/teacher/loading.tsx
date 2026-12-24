@@ -1,5 +1,5 @@
-import { PortalRouteLoading } from "@/components/PortalRouteLoading";
+import { PortalLoading } from "@/components/PortalLoading";
 
-export default function TeacherLoading() {
-  return <PortalRouteLoading />;
+export default function Loading() {
+  return <PortalLoading />;
 }

@@ -2,539 +2,484 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowLeft,
   CalendarCheck,
   Check,
   CheckCheck,
   Download,
   FileText,
-  Image as ImageIcon,
   MessageSquare,
   Paperclip,
   Search,
   Send,
+  Wifi,
 } from "lucide-react";
-import {
-  collection,
-  doc,
-  onSnapshot,
-  query,
-  setDoc,
-  updateDoc,
-  where,
-  writeBatch,
-} from "firebase/firestore";
-import { getDownloadURL, ref, uploadBytes } from "firebase/storage";
-import { getFirebaseDb, getFirebaseStorage } from "@/lib/firebase/client";
-import { COLLECTIONS, STORAGE_BUCKETS } from "@/lib/firebase/collections";
-import { EmptyState } from "@/components/EmptyState";
 import type { Conversation, Message, UserRole } from "@/types/database";
+
+type ChatResponse = {
+  ok?: boolean;
+  error?: string;
+  messages?: Message[];
+  message?: Message;
+  conversations?: Conversation[];
+  peerOnline?: boolean;
+  peerTyping?: boolean;
+  chatLocked?: boolean;
+  chatLockReason?: string;
+};
+
+function formatTime(value: string | null | undefined, timeZone: string) {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  try {
+    return new Intl.DateTimeFormat("en-US", { hour: "2-digit", minute: "2-digit", hour12: true, timeZone }).format(date);
+  } catch {
+    return new Intl.DateTimeFormat("en-US", { hour: "2-digit", minute: "2-digit", hour12: true, timeZone: "UTC" }).format(date);
+  }
+}
+
+function calendarDayKey(date: Date, timeZone: string) {
+  if (Number.isNaN(date.getTime())) return "";
+  const getKey = (zone: string) => {
+    const parts = new Intl.DateTimeFormat("en-US", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(date);
+    const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((item) => item.type === type)?.value || "00";
+    return `${part("year")}-${part("month")}-${part("day")}`;
+  };
+  try {
+    return getKey(timeZone);
+  } catch {
+    return getKey("UTC");
+  }
+}
+
+function formatDay(value: string, timeZone: string) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  const dayKey = calendarDayKey(date, timeZone);
+  const todayKey = calendarDayKey(new Date(), timeZone);
+  const [year, month, day] = todayKey.split("-").map(Number);
+  const yesterdayKey = new Date(Date.UTC(year, month - 1, day - 1)).toISOString().slice(0, 10);
+  if (dayKey === todayKey) return "Today";
+  if (dayKey === yesterdayKey) return "Yesterday";
+  try {
+    return new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric", timeZone }).format(date);
+  } catch {
+    return new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" }).format(date);
+  }
+}
+
+function attachmentUrl(conversationId: string, path: string) {
+  if (path.startsWith("http://") || path.startsWith("https://")) return path;
+  return `/api/conversations/${encodeURIComponent(conversationId)}/attachments?path=${encodeURIComponent(path)}`;
+}
 
 export function ChatWorkspace({
   userId,
   userRole,
+  timeZone = "UTC",
   initialConversations,
   initialUnreadCounts = {},
 }: {
   userId: string;
   userRole: UserRole;
+  timeZone?: string;
   initialConversations: Conversation[];
   initialUnreadCounts?: Record<string, number>;
 }) {
   const [conversations, setConversations] = useState<Conversation[]>(initialConversations);
   const [unreadCounts, setUnreadCounts] = useState<Record<string, number>>(initialUnreadCounts);
   const [search, setSearch] = useState("");
-  const [activeId, setActiveId] = useState<string>(initialConversations[0]?.id ?? "");
+  const [activeId, setActiveId] = useState(initialConversations[0]?.id ?? "");
+  const [mobileListOpen, setMobileListOpen] = useState(true);
   const [messages, setMessages] = useState<Message[]>([]);
-  const [signedImageUrls, setSignedImageUrls] = useState<Record<string, string>>({});
   const [draft, setDraft] = useState("");
   const [peerTyping, setPeerTyping] = useState(false);
   const [peerOnline, setPeerOnline] = useState(false);
+  const [connected, setConnected] = useState(false);
   const [sending, setSending] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [chatLocked, setChatLocked] = useState(Boolean(initialConversations[0]?.chat_locked));
 
   const fileRef = useRef<HTMLInputElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const peerTypingHideRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const channelRef = useRef<null>(null);
+  const typingStopRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const activeConv = conversations.find((c) => c.id === activeId);
+  const activeConv = conversations.find((conversation) => conversation.id === activeId);
+  const activePeer = userRole === "student" ? activeConv?.teacher : activeConv?.student;
 
   const filteredConversations = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    if (!q) return conversations;
-    return conversations.filter((c) => {
-      const peer = userRole === "student" ? c.teacher : c.student;
-      const hay = [
+    const term = search.trim().toLowerCase();
+    if (!term) return conversations;
+    return conversations.filter((conversation) => {
+      const peer = userRole === "student" ? conversation.teacher : conversation.student;
+      return [
         peer?.full_name ?? "",
         peer?.email ?? "",
-        c.last_message_preview ?? "",
-        c.bookings?.booking_ref ?? "",
-        c.bookings?.subjects?.name ?? "",
-      ]
-        .join(" ")
-        .toLowerCase();
-      return hay.includes(q);
+        conversation.last_message_preview ?? "",
+        conversation.bookings?.booking_ref ?? "",
+        conversation.bookings?.subjects?.name ?? "",
+      ].join(" ").toLowerCase().includes(term);
     });
   }, [conversations, search, userRole]);
 
-  const resolveImagePreviews = useCallback(async (items: Message[]) => {
-    const storage = getFirebaseStorage();
-    if (!storage) return;
-    const imagePaths = items
-      .filter((m) => m.message_type === "image" && m.attachment_path)
-      .map((m) => m.attachment_path!);
-    if (imagePaths.length === 0) return;
-
-    const entries: Array<[string, string]> = [];
-    for (const path of imagePaths) {
-      if (path.startsWith("http://") || path.startsWith("https://")) {
-        entries.push([path, path]);
-      } else {
-        try {
-          const normPath = path.startsWith(`${STORAGE_BUCKETS.CHAT_ATTACHMENTS_PREFIX}/`)
-            ? path
-            : `${STORAGE_BUCKETS.CHAT_ATTACHMENTS_PREFIX}/${path}`;
-          const url = await getDownloadURL(ref(storage, normPath));
-          entries.push([path, url]);
-        } catch {
-          // Ignore unavailable preview
-        }
-      }
+  const refreshConversations = useCallback(async () => {
+    const response = await fetch("/api/conversations", { cache: "no-store" });
+    const data = await response.json() as ChatResponse;
+    if (!response.ok || !Array.isArray(data.conversations)) {
+      throw new Error(data.error || "Could not refresh conversations");
     }
-    if (entries.length > 0) {
-      setSignedImageUrls((prev) => ({ ...prev, ...Object.fromEntries(entries) }));
-    }
+    setConversations(data.conversations);
+    setUnreadCounts((current) => {
+      const next = { ...current };
+      data.conversations?.forEach((conversation) => {
+        if (next[conversation.id] === undefined) next[conversation.id] = 0;
+      });
+      return next;
+    });
   }, []);
 
-  // Global listener across user conversations for unread previews
   useEffect(() => {
-    const db = getFirebaseDb();
-    if (!db) return;
-    const roleField = userRole === "student" ? "student_id" : "teacher_id";
-    const convQ = query(collection(db, COLLECTIONS.CONVERSATIONS), where(roleField, "==", userId));
-
-    const unsubscribeConvs = onSnapshot(convQ, (snapshot) => {
-      const updatedMap = new Map(
-        snapshot.docs.map((d) => [d.id, d.data() as Partial<Conversation>])
-      );
-      setConversations((prev) =>
-        prev.map((c) => {
-          const fresh = updatedMap.get(c.id);
-          return fresh ? { ...c, ...fresh } : c;
-        })
-      );
-    }, () => {
-      setError("Live conversation updates are unavailable. Your loaded conversations are still visible.");
-    });
-
-    return () => {
-      unsubscribeConvs();
-    };
-  }, [userId, userRole]);
-
-  // Active thread Cloud Firestore real-time stream + read receipts + typing sync
-  useEffect(() => {
-    const db = getFirebaseDb();
-    if (!db || !activeId) return;
-
-    setPeerTyping(false);
-    setPeerOnline(true);
-
-    const markThreadRead = async (unreadList: Message[]) => {
-      const unreadForeign = unreadList.filter((m) => m.sender_id !== userId && !m.is_read);
-      if (unreadForeign.length === 0) {
-        setUnreadCounts((prev) => ({ ...prev, [activeId]: 0 }));
-        return;
+    let active = true;
+    let loading = false;
+    const refresh = async () => {
+      if (loading) return;
+      loading = true;
+      try {
+        await refreshConversations();
+      } catch {
+        // The visible conversations stay available while the next refresh retries.
+      } finally {
+        loading = false;
       }
-      const batch = writeBatch(db);
-      const now = new Date().toISOString();
-      unreadForeign.forEach((m) => {
-        batch.update(doc(db, COLLECTIONS.MESSAGES, m.id), { is_read: true, read_at: now });
-      });
-      await batch.commit().catch(() => {});
-      setUnreadCounts((prev) => ({ ...prev, [activeId]: 0 }));
     };
+    void refresh();
+    const timer = window.setInterval(() => {
+      if (active) void refresh();
+    }, 8000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [refreshConversations, userId, userRole]);
 
-    const msgsQ = query(collection(db, COLLECTIONS.MESSAGES), where("conversation_id", "==", activeId));
-    const unsubscribeMsgs = onSnapshot(msgsQ, (snapshot) => {
-      const list = snapshot.docs
-        .map((d) => ({ id: d.id, ...d.data() }) as Message)
-        .sort((a, b) => (a.created_at > b.created_at ? 1 : -1));
-      setMessages(list);
-      resolveImagePreviews(list);
-      markThreadRead(list);
-    }, () => {
+  useEffect(() => {
+    const threadIsVisible = !mobileListOpen || window.matchMedia("(min-width: 768px)").matches;
+    if (!activeId || !threadIsVisible) {
       setMessages([]);
-      setError("Messages are unavailable for this conversation. Check your sign-in and try again.");
-    });
-
-    const convDocRef = doc(db, COLLECTIONS.CONVERSATIONS, activeId);
-    const unsubscribeConvDoc = onSnapshot(convDocRef, (snap) => {
-      const data = snap.data() as { typing_by?: Record<string, string | null> } | undefined;
-      if (data?.typing_by) {
-        const peerTypingTs = Object.entries(data.typing_by).find(([k]) => k !== userId)?.[1];
-        const isFresh = Boolean(peerTypingTs && Date.now() - Date.parse(peerTypingTs) < 4000);
-        setPeerTyping(isFresh);
+      setConnected(false);
+      return;
+    }
+    let active = true;
+    let loading = false;
+    const refresh = async () => {
+      if (loading) return;
+      loading = true;
+      try {
+        const response = await fetch(`/api/conversations/${encodeURIComponent(activeId)}/messages`, { cache: "no-store" });
+        const data = await response.json() as ChatResponse;
+        if (!response.ok || !Array.isArray(data.messages)) throw new Error(data.error || "Messages could not be refreshed");
+        if (!active) return;
+        setMessages(data.messages);
+        setPeerOnline(Boolean(data.peerOnline));
+        setPeerTyping(Boolean(data.peerTyping));
+        setChatLocked(Boolean(data.chatLocked));
+        setUnreadCounts((current) => ({ ...current, [activeId]: 0 }));
+        setConnected(true);
+      } catch {
+        if (active) setConnected(false);
+      } finally {
+        loading = false;
       }
-    }, () => {
-      setPeerTyping(false);
-      setError("Live typing updates are unavailable for this conversation.");
-    });
-
-    return () => {
-      if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
-      if (peerTypingHideRef.current) clearTimeout(peerTypingHideRef.current);
-      unsubscribeMsgs();
-      unsubscribeConvDoc();
     };
-  }, [activeId, resolveImagePreviews, userId]);
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), 2500);
+    window.addEventListener("focus", refresh);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refresh);
+      if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
+      if (typingStopRef.current) clearTimeout(typingStopRef.current);
+    };
+  }, [activeId, mobileListOpen]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages.length, peerTyping]);
 
-  const broadcastTyping = async (isTyping: boolean) => {
-    const db = getFirebaseDb();
-    if (!db || !activeId) return;
-    await updateDoc(doc(db, COLLECTIONS.CONVERSATIONS, activeId), {
-      [`typing_by.${userId}`]: isTyping ? new Date().toISOString() : null,
+  const broadcastTyping = useCallback(async (typing: boolean) => {
+    if (!activeId || chatLocked) return;
+    await fetch(`/api/conversations/${encodeURIComponent(activeId)}/messages`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ typing }),
     }).catch(() => {});
-  };
+  }, [activeId, chatLocked]);
 
-  const handleDraftChange = (val: string) => {
-    setDraft(val);
-    void broadcastTyping(val.trim().length > 0);
+  const handleDraftChange = (value: string) => {
+    setDraft(value);
     if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
-    if (val.trim().length > 0) {
-      typingTimerRef.current = setTimeout(() => void broadcastTyping(false), 2400);
-    }
+    if (typingStopRef.current) clearTimeout(typingStopRef.current);
+    typingTimerRef.current = setTimeout(() => void broadcastTyping(value.trim().length > 0), 250);
+    if (value.trim()) typingStopRef.current = setTimeout(() => void broadcastTyping(false), 2800);
   };
 
-  const sendText = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!draft.trim() || !activeId) return;
-    const db = getFirebaseDb();
-    if (!db) return;
+  const addMessage = (message: Message) => {
+    setMessages((current) => [...current.filter((item) => item.id !== message.id), message]
+      .sort((a, b) => String(a.created_at).localeCompare(String(b.created_at))));
+    setConversations((current) => current.map((conversation) => conversation.id === message.conversation_id
+      ? { ...conversation, last_message_at: message.created_at, last_message_preview: message.content }
+      : conversation));
+  };
 
-    void broadcastTyping(false);
+  const sendText = async (event: Pick<React.SyntheticEvent, "preventDefault">) => {
+    event.preventDefault();
+    const content = draft.trim();
+    if (!content || !activeId) return;
     setSending(true);
     setError(null);
+    void broadcastTyping(false);
     try {
-      const now = new Date().toISOString();
-      const msgId = `msg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-      const sent: Message = {
-        id: msgId,
-        conversation_id: activeId,
-        sender_id: userId,
-        content: draft.trim(),
-        message_type: "text",
-        attachment_path: null,
-        attachment_name: null,
-        is_read: false,
-        read_at: null,
-        created_at: now,
-      };
-      await setDoc(doc(db, COLLECTIONS.MESSAGES, msgId), sent);
-      await updateDoc(doc(db, COLLECTIONS.CONVERSATIONS, activeId), {
-        last_message_at: now,
-        last_message_preview: sent.content,
-        updated_at: now,
-      }).catch(() => {});
+      const response = await fetch(`/api/conversations/${encodeURIComponent(activeId)}/messages`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content }),
+      });
+      const data = await response.json() as ChatResponse;
+      if (!response.ok || !data.message) throw new Error(data.error || "Message could not be sent");
+      addMessage(data.message);
       setDraft("");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to send message");
+    } catch (sendError) {
+      setError(sendError instanceof Error ? sendError.message : "Message could not be sent");
     } finally {
       setSending(false);
     }
   };
 
-  const handleAttachment = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+  const handleAttachment = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
     if (!file || !activeId) return;
-    const db = getFirebaseDb();
-    const storage = getFirebaseStorage();
-    if (!db || !storage) return;
-
     setUploading(true);
     setError(null);
     try {
-      const objectPath = `${STORAGE_BUCKETS.CHAT_ATTACHMENTS_PREFIX}/${activeId}/${Date.now()}_${file.name.replace(/\s+/g, "_")}`;
-      await uploadBytes(ref(storage, objectPath), file, {
-        contentType: file.type || "application/octet-stream",
+      const form = new FormData();
+      form.set("file", file);
+      form.set("content", draft.trim());
+      const response = await fetch(`/api/conversations/${encodeURIComponent(activeId)}/attachments`, {
+        method: "POST",
+        body: form,
       });
-
-      const isImg = file.type.startsWith("image/");
-      const now = new Date().toISOString();
-      const msgId = `msg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-      const inserted: Message = {
-        id: msgId,
-        conversation_id: activeId,
-        sender_id: userId,
-        content: draft.trim() || `Shared ${isImg ? "image" : "document"}: ${file.name}`,
-        message_type: isImg ? "image" : "file",
-        attachment_path: objectPath,
-        attachment_name: file.name,
-        is_read: false,
-        read_at: null,
-        created_at: now,
-      };
-      await setDoc(doc(db, COLLECTIONS.MESSAGES, msgId), inserted);
-      await updateDoc(doc(db, COLLECTIONS.CONVERSATIONS, activeId), {
-        last_message_at: now,
-        last_message_preview: inserted.content,
-        updated_at: now,
-      }).catch(() => {});
-      resolveImagePreviews([inserted]);
+      const data = await response.json() as ChatResponse;
+      if (!response.ok || !data.message) throw new Error(data.error || "Attachment could not be sent");
+      addMessage(data.message);
       setDraft("");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to upload attachment");
+    } catch (uploadError) {
+      setError(uploadError instanceof Error ? uploadError.message : "Attachment could not be sent");
     } finally {
       setUploading(false);
       if (fileRef.current) fileRef.current.value = "";
     }
   };
 
-  const downloadAttachment = async (path: string) => {
-    if (path.startsWith("http://") || path.startsWith("https://")) {
-      window.open(path, "_blank", "noopener,noreferrer");
-      return;
-    }
-    const storage = getFirebaseStorage();
-    if (!storage) return;
-    const normPath = path.startsWith(`${STORAGE_BUCKETS.CHAT_ATTACHMENTS_PREFIX}/`)
-      ? path
-      : `${STORAGE_BUCKETS.CHAT_ATTACHMENTS_PREFIX}/${path}`;
-    const url = await getDownloadURL(ref(storage, normPath));
-    window.open(url, "_blank", "noopener,noreferrer");
+  const downloadAttachment = (path: string) => {
+    window.open(attachmentUrl(activeId, path), "_blank", "noopener,noreferrer");
   };
 
-  const totalUnread = Object.values(unreadCounts).reduce((s, n) => s + n, 0);
-
-  if (conversations.length === 0) {
-    return (
-      <EmptyState
-        icon={MessageSquare}
-        title="No conversations yet"
-        description="Booking-linked conversations are created automatically when a session is booked."
-      />
-    );
-  }
+  const totalUnread = Object.values(unreadCounts).reduce((total, count) => total + count, 0);
 
   return (
-    <div className="grid h-[76vh] overflow-hidden rounded-3xl border border-blue-100 bg-white shadow-sm lg:grid-cols-3 dark:border-slate-800 dark:bg-slate-900">
-      {/* Conversation Sidebar + Search */}
-      <div className="flex flex-col border-b border-blue-100 lg:border-b-0 lg:border-r dark:border-slate-800">
-        <div className="space-y-3 border-b border-blue-100 p-4 dark:border-slate-800">
-          <div className="flex items-center justify-between">
-            <span className="text-sm font-extrabold">Conversations ({conversations.length})</span>
-            {totalUnread > 0 && (
-              <span className="rounded-full bg-blue-700 px-2.5 py-0.5 text-[11px] font-bold text-white">
-                {totalUnread} unread
+    <div className="grid h-[min(78vh,800px)] min-h-[560px] overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm md:grid-cols-[minmax(270px,350px)_minmax(0,1fr)] dark:border-slate-800 dark:bg-slate-900">
+      <aside className={`${mobileListOpen ? "flex" : "hidden"} min-h-0 flex-col border-r border-slate-200 bg-white md:flex dark:border-slate-800 dark:bg-slate-900`}>
+        <div className="border-b border-slate-200 bg-slate-50 px-4 pb-3 pt-4 dark:border-slate-800 dark:bg-slate-950">
+          <div className="mb-3 flex items-center justify-between">
+            <h2 className="text-lg font-bold">Chats</h2>
+            <div className="flex items-center gap-2">
+              {totalUnread > 0 && <span className="rounded-full bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white">{totalUnread} new</span>}
+              <span className="flex h-8 w-8 items-center justify-center rounded-full bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300" title={connected ? "Chat connected" : "Connecting to chat"}>
+                <Wifi className="h-4 w-4" />
               </span>
-            )}
+            </div>
           </div>
-          <div className="relative">
+          <label className="relative block">
             <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
             <input
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search people, booking ref, preview..."
-              className="w-full rounded-xl border border-slate-200 py-2 pl-9 pr-3 text-xs outline-none focus:border-blue-600 dark:border-slate-700 dark:bg-slate-950"
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder="Search chats"
+              className="w-full rounded-full border-0 bg-slate-200/70 py-2 pl-9 pr-4 text-sm outline-none ring-0 placeholder:text-slate-500 focus:bg-white focus:ring-1 focus:ring-emerald-500 dark:bg-slate-800 dark:focus:bg-slate-900"
             />
-          </div>
+          </label>
         </div>
 
-        <div className="flex-1 divide-y divide-slate-100 overflow-y-auto dark:divide-slate-800">
-          {filteredConversations.map((conv) => {
-            const peer = userRole === "student" ? conv.teacher : conv.student;
-            const selected = conv.id === activeId;
-            const unread = unreadCounts[conv.id] ?? 0;
-
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          {filteredConversations.length === 0 ? (
+            <div className="px-5 py-10 text-center text-sm text-slate-500">
+              {search ? "No chats match your search." : "Your conversations will appear here."}
+            </div>
+          ) : filteredConversations.map((conversation) => {
+            const peer = userRole === "student" ? conversation.teacher : conversation.student;
+            const selected = conversation.id === activeId;
+            const unread = unreadCounts[conversation.id] ?? 0;
             return (
               <button
-                key={conv.id}
+                key={conversation.id}
                 type="button"
-                onClick={() => setActiveId(conv.id)}
-                className={`flex w-full items-start gap-3 px-4 py-3.5 text-left transition ${
-                  selected
-                    ? "bg-blue-50 dark:bg-blue-950/60"
-                    : "hover:bg-slate-50 dark:hover:bg-slate-800/50"
-                }`}
+                onClick={() => {
+                  setActiveId(conversation.id);
+                  setChatLocked(Boolean(conversation.chat_locked));
+                  setMobileListOpen(false);
+                  setError(null);
+                }}
+                className={`flex w-full items-center gap-3 border-b border-slate-100 px-4 py-3 text-left transition dark:border-slate-800 ${selected ? "bg-slate-100 dark:bg-slate-800" : "hover:bg-slate-50 dark:hover:bg-slate-800/60"}`}
               >
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-gradient-to-br from-blue-700 to-purple-600 text-sm font-bold text-white">
+                <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-full bg-gradient-to-br from-emerald-600 to-teal-700 text-base font-bold text-white">
                   {peer?.avatar_url ? (
                     // eslint-disable-next-line @next/next/no-img-element
-                    <img src={peer.avatar_url} alt={peer.full_name || "Peer"} className="h-full w-full object-cover" />
-                  ) : (
-                    (peer?.full_name || "U").charAt(0).toUpperCase()
-                  )}
+                    <img src={peer.avatar_url} alt={peer.full_name || "Contact"} className="h-full w-full object-cover" />
+                  ) : (peer?.full_name || "U").charAt(0).toUpperCase()}
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="truncate text-sm font-bold">{peer?.full_name || peer?.email || "Participant"}</span>
-                    <span className="shrink-0 text-[10px] text-slate-400">
-                      {new Date(conv.last_message_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                    <span className="truncate text-sm font-semibold">{peer?.full_name || peer?.email || "Participant"}</span>
+                    <span className={`shrink-0 text-[11px] ${unread ? "font-semibold text-emerald-700" : "text-slate-400"}`}>
+                      {formatTime(conversation.last_message_at, timeZone)}
                     </span>
                   </div>
-                  {conv.bookings?.booking_ref && (
-                    <div className="mt-0.5 inline-flex items-center gap-1 rounded bg-purple-50 px-1.5 py-0.5 text-[10px] font-semibold text-purple-700 dark:bg-purple-950/60 dark:text-purple-300">
-                      <CalendarCheck className="h-2.5 w-2.5" />
-                      {conv.bookings.booking_ref}
-                      {conv.bookings.subjects?.name ? ` • ${conv.bookings.subjects.name}` : ""}
+                  {conversation.bookings?.booking_ref && (
+                    <div className="mt-0.5 flex items-center gap-1 truncate text-[10px] text-slate-500">
+                      <CalendarCheck className="h-3 w-3 shrink-0" />
+                      {conversation.bookings.booking_ref}{conversation.bookings.subjects?.name ? ` · ${conversation.bookings.subjects.name}` : ""}
                     </div>
                   )}
                   <div className="mt-1 flex items-center justify-between gap-2">
-                    <span className="truncate text-xs text-slate-500 dark:text-slate-400">
-                      {conv.last_message_preview || "Start chatting..."}
-                    </span>
-                    {unread > 0 && (
-                      <span className="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-blue-700 px-1.5 text-[10px] font-bold text-white">
-                        {unread}
-                      </span>
-                    )}
+                    <span className="truncate text-xs text-slate-500 dark:text-slate-400">{conversation.last_message_preview || "Say hello"}</span>
+                    {unread > 0 && <span className="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-emerald-600 px-1.5 text-[10px] font-bold text-white">{unread}</span>}
                   </div>
                 </div>
               </button>
             );
           })}
         </div>
-      </div>
+      </aside>
 
-      {/* Active Thread */}
-      <div className="flex flex-col lg:col-span-2">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-blue-100 px-5 py-3 dark:border-slate-800">
-          <div>
-            <div className="flex items-center gap-2 text-sm font-bold">
-              <span>
-                {(userRole === "student" ? activeConv?.teacher?.full_name : activeConv?.student?.full_name) || "Thread"}
-              </span>
-              <span
-                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                  peerOnline
-                    ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
-                    : "bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400"
-                }`}
-              >
-                <span className={`h-1.5 w-1.5 rounded-full ${peerOnline ? "bg-emerald-500" : "bg-slate-400"}`} />
-                {peerTyping ? "Typing..." : peerOnline ? "Online" : "Realtime synced"}
-              </span>
-            </div>
-            {activeConv?.bookings?.booking_ref && (
-              <div className="mt-0.5 text-[11px] text-slate-500">
-                Booking {activeConv.bookings.booking_ref} • {activeConv.bookings.subjects?.name || "Tutoring"} ({activeConv.bookings.status})
+      <section className={`${mobileListOpen ? "hidden" : "flex"} min-h-0 flex-col md:flex`}>
+        {activeConv ? (
+          <>
+            <header className="flex min-h-[68px] items-center gap-3 border-b border-slate-200 bg-slate-50 px-3 py-2.5 dark:border-slate-800 dark:bg-slate-950 sm:px-5">
+              <button type="button" onClick={() => setMobileListOpen(true)} className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-slate-600 hover:bg-slate-200 md:hidden dark:text-slate-300 dark:hover:bg-slate-800" aria-label="Back to chats">
+                <ArrowLeft className="h-5 w-5" />
+              </button>
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full bg-gradient-to-br from-emerald-600 to-teal-700 text-sm font-bold text-white">
+                {activePeer?.avatar_url ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={activePeer.avatar_url} alt={activePeer.full_name || "Contact"} className="h-full w-full object-cover" />
+                ) : (activePeer?.full_name || "U").charAt(0).toUpperCase()}
               </div>
-            )}
-          </div>
-        </div>
-
-        {error && (
-          <div className="bg-red-50 px-4 py-2 text-xs text-red-700 dark:bg-red-950/50 dark:text-red-300">{error}</div>
-        )}
-
-        <div className="flex-1 space-y-3 overflow-y-auto p-4">
-          {messages.map((msg) => {
-            const mine = msg.sender_id === userId;
-            const previewUrl = msg.attachment_path ? signedImageUrls[msg.attachment_path] : undefined;
-
-            return (
-              <div key={msg.id} className={`flex ${mine ? "justify-end" : "justify-start"}`}>
-                <div
-                  className={`max-w-[78%] rounded-2xl px-4 py-2.5 text-sm shadow-sm ${
-                    mine
-                      ? "bg-blue-700 text-white"
-                      : "bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-slate-100"
-                  }`}
-                >
-                  {msg.message_type === "image" && previewUrl && (
-                    <button
-                      type="button"
-                      onClick={() => downloadAttachment(msg.attachment_path!)}
-                      className="mb-2 block overflow-hidden rounded-xl border border-white/20"
-                    >
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img src={previewUrl} alt={msg.attachment_name || "Shared image"} className="max-h-56 w-auto object-cover" />
-                    </button>
-                  )}
-
-                  {msg.attachment_path && (
-                    <button
-                      type="button"
-                      onClick={() => downloadAttachment(msg.attachment_path!)}
-                      className={`mb-1.5 flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold ${
-                        mine ? "bg-white/20 text-white" : "bg-blue-50 text-blue-700 dark:bg-slate-700 dark:text-cyan-300"
-                      }`}
-                    >
-                      {msg.message_type === "image" ? <ImageIcon className="h-3.5 w-3.5" /> : <FileText className="h-3.5 w-3.5" />}
-                      <span>{msg.attachment_name || "Attachment"}</span>
-                      <Download className="h-3 w-3" />
-                    </button>
-                  )}
-
-                  <p className="whitespace-pre-wrap">{msg.content}</p>
-
-                  <div className={`mt-1 flex items-center justify-end gap-1.5 text-[10px] ${mine ? "text-blue-100" : "text-slate-400"}`}>
-                    <span>{new Date(msg.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
-                    {mine && (
-                      <span
-                        title={msg.read_at ? `Seen at ${new Date(msg.read_at).toLocaleTimeString()}` : "Delivered"}
-                        className="inline-flex items-center gap-0.5 font-semibold"
-                      >
-                        {msg.is_read ? <CheckCheck className="h-3.5 w-3.5 text-cyan-300" /> : <Check className="h-3.5 w-3.5" />}
-                        {msg.is_read ? "Seen" : "Sent"}
-                      </span>
-                    )}
-                  </div>
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-sm font-semibold">{activePeer?.full_name || activePeer?.email || "Conversation"}</div>
+                <div className="truncate text-xs text-slate-500">
+                  {peerTyping ? "typing…" : peerOnline ? "online" : activeConv.bookings?.subjects?.name || "Messages"}
                 </div>
               </div>
-            );
-          })}
+              <span className={`hidden items-center gap-1.5 text-[11px] sm:inline-flex ${connected ? "text-emerald-700 dark:text-emerald-400" : "text-amber-600"}`}>
+                <span className={`h-2 w-2 rounded-full ${connected ? "bg-emerald-500" : "bg-amber-500"}`} />
+                {connected ? "Live" : "Reconnecting"}
+              </span>
+            </header>
 
-          {peerTyping && (
-            <div className="flex justify-start">
-              <div className="rounded-2xl bg-slate-100 px-4 py-2 text-xs italic text-slate-500 dark:bg-slate-800 dark:text-slate-300">
-                Participant is typing...
+            {activeConv.bookings?.booking_ref && (
+              <div className="border-b border-emerald-100 bg-emerald-50 px-4 py-2 text-xs text-emerald-900 dark:border-emerald-900/50 dark:bg-emerald-950/40 dark:text-emerald-200">
+                <span className="font-semibold">{activeConv.bookings.subjects?.name || "Tutoring"}</span>
+                <span className="mx-1.5 text-emerald-700/50">·</span>
+                Booking {activeConv.bookings.booking_ref}
               </div>
+            )}
+
+            {!connected && <div className="flex items-center gap-2 bg-amber-50 px-4 py-2 text-xs text-amber-800 dark:bg-amber-950/40 dark:text-amber-200"><Wifi className="h-3.5 w-3.5" /> Reconnecting to live messages. Your loaded chat is still available.</div>}
+            {chatLocked && <div className="border-b border-amber-200 bg-amber-50 px-4 py-2.5 text-xs font-medium text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/40 dark:text-amber-100">{activeConv.chat_lock_reason || "This class is complete. Book another class with this teacher to open a new chat."}</div>}
+            {error && <div className="bg-rose-50 px-4 py-2 text-xs text-rose-700 dark:bg-rose-950/40 dark:text-rose-200">{error}</div>}
+
+            <div className="min-h-0 flex-1 overflow-y-auto bg-[#efeae2] px-3 py-4 sm:px-6 dark:bg-slate-950">
+              {messages.length === 0 ? (
+                <div className="mx-auto mt-8 max-w-xs rounded-xl bg-white/80 px-4 py-3 text-center text-xs text-slate-600 shadow-sm dark:bg-slate-900/90 dark:text-slate-300">
+                  Messages in this chat are private to you and your conversation partner.
+                </div>
+              ) : messages.map((message, index) => {
+                const mine = message.sender_id === userId;
+                const priorMessage = messages[index - 1];
+                const showDay = !priorMessage || calendarDayKey(new Date(priorMessage.created_at), timeZone) !== calendarDayKey(new Date(message.created_at), timeZone);
+                const fileUrl = message.attachment_path ? attachmentUrl(activeId, message.attachment_path) : "";
+                return (
+                  <React.Fragment key={message.id}>
+                    {showDay && <div className="my-3 flex justify-center"><span className="rounded-lg bg-white/85 px-3 py-1 text-[10px] font-medium text-slate-500 shadow-sm dark:bg-slate-800 dark:text-slate-300">{formatDay(message.created_at, timeZone)}</span></div>}
+                    <div className={`mb-1.5 flex ${mine ? "justify-end" : "justify-start"}`}>
+                      <div className={`max-w-[88%] rounded-2xl px-3 py-2 text-sm shadow-sm sm:max-w-[72%] ${mine ? "rounded-tr-md bg-[#d9fdd3] text-slate-900 dark:bg-emerald-950 dark:text-emerald-50" : "rounded-tl-md bg-white text-slate-900 dark:bg-slate-800 dark:text-slate-100"}`}>
+                        {message.message_type === "image" && fileUrl && (
+                          <button type="button" onClick={() => downloadAttachment(message.attachment_path!)} className="mb-1.5 block max-w-full overflow-hidden rounded-xl">
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img src={fileUrl} alt={message.attachment_name || "Shared image"} className="max-h-72 max-w-full object-cover" />
+                          </button>
+                        )}
+                        {message.attachment_path && message.message_type !== "image" && (
+                          <button type="button" onClick={() => downloadAttachment(message.attachment_path!)} className="mb-1.5 flex items-center gap-2 rounded-xl bg-black/5 px-2.5 py-2 text-left dark:bg-white/10">
+                            <FileText className="h-5 w-5 shrink-0 text-emerald-700 dark:text-emerald-300" />
+                            <span className="min-w-0 flex-1 truncate text-xs font-semibold">{message.attachment_name || "Attachment"}</span>
+                            <Download className="h-4 w-4 shrink-0" />
+                          </button>
+                        )}
+                        <div className={`mb-1 text-[10px] font-semibold ${mine ? "text-emerald-800/75" : "text-slate-500 dark:text-slate-400"}`}>
+                          {message.sender_role === "admin" ? "Admin" : message.sender_role === "teacher" ? "Faculty" : message.sender_role === "student" ? "Student" : message.sender_id === activeConv.teacher_id ? "Faculty" : message.sender_id === activeConv.student_id ? "Student" : "Admin"}
+                        </div>
+                        {message.content && <p className="whitespace-pre-wrap break-words">{message.content}</p>}
+                        <div className="mt-1 flex items-center justify-end gap-1.5 text-[10px] text-slate-500">
+                          <span>{formatTime(message.created_at, timeZone)}</span>
+                          {mine && <span title={message.read_at ? `Seen at ${formatTime(message.read_at, timeZone)}` : "Sent"} className="inline-flex items-center">
+                            {message.is_read ? <CheckCheck className="h-3.5 w-3.5 text-sky-600" /> : <Check className="h-3.5 w-3.5" />}
+                          </span>}
+                        </div>
+                      </div>
+                    </div>
+                  </React.Fragment>
+                );
+              })}
+              {peerTyping && <div className="mb-2 flex justify-start"><div className="rounded-2xl rounded-tl-md bg-white px-3 py-2 text-xs italic text-slate-500 shadow-sm dark:bg-slate-800">typing…</div></div>}
+              <div ref={bottomRef} />
             </div>
-          )}
 
-          <div ref={bottomRef} />
-        </div>
-
-        <form onSubmit={sendText} className="flex items-center gap-2 border-t border-blue-100 p-3 dark:border-slate-800">
-          <input
-            ref={fileRef}
-            type="file"
-            accept="image/*,.pdf,.doc,.docx,.ppt,.pptx,.txt"
-            className="hidden"
-            onChange={handleAttachment}
-          />
-          <button
-            type="button"
-            disabled={uploading}
-            onClick={() => fileRef.current?.click()}
-            className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
-            title="Attach Image or PDF Document"
-          >
-            <Paperclip className="h-4 w-4" />
-          </button>
-          <input
-            value={draft}
-            onChange={(e) => handleDraftChange(e.target.value)}
-            placeholder={uploading ? "Uploading attachment..." : "Write a message or attach image/PDF..."}
-            className="flex-1 rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm outline-none focus:border-blue-600 dark:border-slate-700 dark:bg-slate-950"
-          />
-          <button
-            type="submit"
-            disabled={sending || !draft.trim()}
-            className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-blue-700 px-4 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-60"
-          >
-            <Send className="h-4 w-4" />
-            Send
-          </button>
-        </form>
-      </div>
+            <form onSubmit={sendText} className="flex items-center gap-2 border-t border-slate-200 bg-slate-100 px-3 py-3 dark:border-slate-800 dark:bg-slate-900 sm:px-4">
+              <input ref={fileRef} type="file" accept="image/*,.pdf,.doc,.docx,.ppt,.pptx,.txt" className="hidden" onChange={handleAttachment} />
+              <button type="button" disabled={chatLocked || uploading} onClick={() => fileRef.current?.click()} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-slate-500 hover:bg-slate-200 disabled:opacity-50 dark:hover:bg-slate-800" title="Attach an image or document" aria-label="Attach an image or document">
+                <Paperclip className="h-5 w-5" />
+              </button>
+              <input
+                value={draft}
+                disabled={chatLocked}
+                onChange={(event) => handleDraftChange(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && !event.shiftKey) {
+                    event.preventDefault();
+                    if (!sending && !uploading && draft.trim()) void sendText(event);
+                  }
+                }}
+                placeholder={uploading ? "Uploading…" : "Type a message"}
+                className="min-w-0 flex-1 rounded-full border-0 bg-white px-4 py-2.5 text-sm outline-none focus:ring-2 focus:ring-emerald-500 dark:bg-slate-800"
+              />
+              <button type="submit" disabled={chatLocked || sending || uploading || !draft.trim()} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-emerald-600 text-white shadow-sm transition hover:bg-emerald-700 disabled:opacity-50" aria-label="Send message">
+                <Send className="h-4 w-4" />
+              </button>
+            </form>
+          </>
+        ) : (
+          <div className="hidden flex-1 flex-col items-center justify-center bg-[#f7f8fa] px-8 text-center md:flex dark:bg-slate-950">
+            <div className="mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300"><MessageSquare className="h-7 w-7" /></div>
+            <h3 className="text-lg font-semibold">Choose a chat</h3>
+            <p className="mt-1 max-w-sm text-sm text-slate-500">Select a student or teacher to view your messages.</p>
+          </div>
+        )}
+      </section>
     </div>
   );
 }

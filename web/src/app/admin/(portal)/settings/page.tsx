@@ -32,6 +32,7 @@ export default async function AdminSettingsPage() {
       </div>
       <AdminSettingsClient
         adminId={profile.id}
+        initialAvatarUrl={profile.avatar_url || ""}
         initialSettings={rows.map((r) => ({
           ...r,
           key: r.key || r.id,

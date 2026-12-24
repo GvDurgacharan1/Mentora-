@@ -3,9 +3,6 @@ import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 
 import { router } from "expo-router";
 import {
   callMentoraApi,
-  COLLECTIONS,
-  fetchCollectionFiltered,
-  fetchDocsMap,
 } from "@/lib/firebase";
 import { useAuth } from "@/context/AuthContext";
 import { useMentoraTheme } from "@/constants/mentoraTheme";
@@ -25,7 +22,7 @@ interface PlanRow {
   learning_objective: string;
   target_date: string;
   hours_per_week: number;
-  plan_items: Array<{ id: string; weekLabel: string; title: string; tasks: string[]; completed: boolean }>;
+  plan_items: { id: string; weekLabel: string; title: string; tasks: string[]; completed: boolean }[];
 }
 
 interface ObjRow {
@@ -35,16 +32,17 @@ interface ObjRow {
   is_completed: boolean;
 }
 
-interface VerifiedTeacher {
-  id: string;
+interface TeacherRecommendation {
+  teacherId: string;
+  teacherName: string;
   headline: string;
-  primary_qualification: string;
-  years_experience: number;
-  hourly_rate: number;
-  rating_avg: number;
-  review_count: number;
-  languages: string[];
-  profiles?: { full_name: string } | null;
+  primaryQualification: string;
+  yearsExperience: number;
+  ratingAvg: number;
+  reviewCount: number;
+  hourlyRate: number;
+  matchedSubjects: string[];
+  reasons: string[];
 }
 
 const PROMPTS = [
@@ -66,9 +64,12 @@ export default function StudentAiScreen() {
 
   // Matchmaker
   const [matchSubj, setMatchSubj] = useState("");
-  const [matchBudget, setMatchBudget] = useState("80");
+  const [matchBudget, setMatchBudget] = useState("");
   const [matchLang, setMatchLang] = useState("English");
-  const [teachers, setTeachers] = useState<VerifiedTeacher[]>([]);
+  const [teacherMatches, setTeacherMatches] = useState<TeacherRecommendation[]>([]);
+  const [matchSummary, setMatchSummary] = useState("");
+  const [matchError, setMatchError] = useState("");
+  const [matchLoading, setMatchLoading] = useState(false);
 
   // Study Plan
   const [plans, setPlans] = useState<PlanRow[]>([]);
@@ -79,32 +80,24 @@ export default function StudentAiScreen() {
   const [planHours, setPlanHours] = useState("6");
 
   // Post-Class
-  const [classes, setClasses] = useState<Array<{ id: string; title: string; session_summary: string }>>([]);
+  const [classes, setClasses] = useState<{ id: string; title: string; session_summary: string }[]>([]);
   const [objectives, setObjectives] = useState<ObjRow[]>([]);
 
   const loadAll = useCallback(async () => {
     if (!profile) return;
     setLoadError(null);
-    const [chatResponse, planResponse, postResponse, tchs] = await Promise.all([
+    const [chatResponse, planResponse, postResponse] = await Promise.all([
       callMentoraApi<{ messages?: ChatRow[] }>("/api/ai/chat", {}, user).catch(() => null),
-      callMentoraApi<{ plans?: Array<PlanRow & { created_at?: string }> }>("/api/ai/study-plan", {}, user).catch(() => null),
+      callMentoraApi<{ plans?: (PlanRow & { created_at?: string })[] }>("/api/ai/study-plan", {}, user).catch(() => null),
       callMentoraApi<{
-        classes?: Array<{ id: string; title: string; session_summary: string; scheduled_start?: string }>;
-        objectives?: Array<ObjRow & { created_at?: string }>;
+        classes?: { id: string; title: string; session_summary: string; scheduled_start?: string }[];
+        objectives?: (ObjRow & { created_at?: string })[];
       }>("/api/ai/post-class", {}, user).catch(() => null),
-      fetchCollectionFiltered<VerifiedTeacher>(COLLECTIONS.TEACHER_PROFILES, "verification_status", "approved").catch(() => []),
     ]);
-
-    const tProfMap = await fetchDocsMap<{ id: string; full_name: string }>(COLLECTIONS.PROFILES, tchs.map((t) => t.id));
 
     if (chatResponse?.ok) setMessages((chatResponse.data.messages || []).slice(-40));
     else setLoadError(chatResponse?.data.error || "AI chat could not connect. Check your sign-in and try again.");
     setPlans(planResponse?.ok ? (planResponse.data.plans || []) : []);
-    setTeachers(
-      tchs
-        .map((t) => ({ ...t, profiles: tProfMap[t.id] ?? null }))
-        .sort((a, b) => Number(b.rating_avg || 0) - Number(a.rating_avg || 0))
-    );
     setClasses(
       (postResponse?.data.classes || [])
         .sort((a, b) => ((a.scheduled_start || "") < (b.scheduled_start || "") ? 1 : -1))
@@ -114,6 +107,8 @@ export default function StudentAiScreen() {
   }, [profile, user]);
 
   useEffect(() => {
+    // This callback performs asynchronous API requests before updating the screen state.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     loadAll();
   }, [loadAll]);
 
@@ -235,12 +230,34 @@ export default function StudentAiScreen() {
     }
   };
 
-  const filteredMatches = teachers.filter((t) => {
-    const budget = Number(matchBudget) || 9999;
-    const langs = t.languages?.join(" ").toLowerCase() || "english";
-    const text = `${t.headline} ${t.primary_qualification}`.toLowerCase();
-    return Number(t.hourly_rate) <= budget && (!matchLang.trim() || langs.includes(matchLang.toLowerCase())) && (!matchSubj.trim() || text.includes(matchSubj.toLowerCase()));
-  });
+  const findTeacherMatches = async () => {
+    if (!profile || !matchSubj.trim()) return;
+    setMatchLoading(true);
+    setMatchError("");
+    setMatchSummary("");
+    setTeacherMatches([]);
+    try {
+      const response = await callMentoraApi<{
+        summary?: string;
+        recommendations?: TeacherRecommendation[];
+        error?: string;
+      }>("/api/ai/recommend", {
+        method: "POST",
+        body: JSON.stringify({
+          subject: matchSubj.trim(),
+          preferredLanguage: matchLang.trim(),
+          maxBudget: matchBudget.trim() ? Number(matchBudget) : null,
+        }),
+      }, user);
+      if (!response.ok) throw new Error(response.data.error || "Could not find teacher matches.");
+      setMatchSummary(response.data.summary || "Verified teacher matches are ready.");
+      setTeacherMatches(response.data.recommendations || []);
+    } catch (error) {
+      setMatchError(error instanceof Error ? error.message : "Could not find teacher matches.");
+    } finally {
+      setMatchLoading(false);
+    }
+  };
 
   return (
     <ScrollView style={{ flex: 1, backgroundColor: colors.background }} contentContainerStyle={{ padding: 16, gap: 12 }}>
@@ -311,19 +328,25 @@ export default function StudentAiScreen() {
             <TextInput value={matchSubj} onChangeText={setMatchSubj} placeholder="Subject or keyword..." placeholderTextColor={colors.textMuted} style={[styles.input, { color: colors.text, borderColor: colors.border }]} />
             <TextInput value={matchLang} onChangeText={setMatchLang} placeholder="Preferred language" placeholderTextColor={colors.textMuted} style={[styles.input, { color: colors.text, borderColor: colors.border }]} />
             <TextInput value={matchBudget} onChangeText={setMatchBudget} keyboardType="numeric" placeholder="Max Budget (₹/hr)" placeholderTextColor={colors.textMuted} style={[styles.input, { color: colors.text, borderColor: colors.border }]} />
+            <PrimaryButton title="Get AI Teacher Suggestions" onPress={findTeacherMatches} loading={matchLoading} />
           </Card>
-          {filteredMatches.map((t) => (
-            <Card key={t.id}>
-              <Text style={{ color: colors.text, fontWeight: "800", fontSize: 15 }}>{t.profiles?.full_name || "Verified Teacher"}</Text>
+          {matchError ? <Text style={{ color: colors.error, fontSize: 12 }}>{matchError}</Text> : null}
+          {matchSummary ? <Text style={{ color: colors.textMuted, fontSize: 12 }}>{matchSummary}</Text> : null}
+          {teacherMatches.map((t) => (
+            <Card key={t.teacherId}>
+              <Text style={{ color: colors.text, fontWeight: "800", fontSize: 15 }}>{t.teacherName || "Verified Teacher"}</Text>
               <Text style={{ color: colors.textMuted, fontSize: 12 }}>
-                {t.primary_qualification || t.headline} • {Number(t.rating_avg).toFixed(1)}★ ({t.review_count}) • {t.years_experience} yrs exp • ₹{Number(t.hourly_rate).toFixed(0)}/hr
+                {t.primaryQualification || t.headline} • {Number(t.ratingAvg).toFixed(1)}★ ({t.reviewCount}) • {t.yearsExperience} yrs exp • ₹{Number(t.hourlyRate).toFixed(0)}/hr
               </Text>
               <Text style={{ color: colors.success, fontSize: 12, marginVertical: 4 }}>
-                Verified match: fits budget ≤ ₹{matchBudget}/hr &amp; speaks {t.languages?.join(", ") || "English"}
+                {t.reasons?.slice(0, 2).join(" • ") || `Verified match for ${matchSubj}`}
               </Text>
               <PrimaryButton title="Open Find Teachers" onPress={() => router.push("/(student)/explore")} />
             </Card>
           ))}
+          {matchSummary && teacherMatches.length === 0 ? (
+            <Card><Text style={{ color: colors.textMuted, fontSize: 12 }}>No verified teachers matched these filters. Try a broader subject or higher budget.</Text></Card>
+          ) : null}
         </View>
       )}
 

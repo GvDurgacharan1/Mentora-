@@ -13,7 +13,10 @@ class BasePage {
     if (forceReload || current !== targetUrl) {
       await this.driver.get(targetUrl);
       await this.driver.wait(
-        async () => (await this.driver.executeScript("return document.readyState")) === "complete",
+        async () =>
+          this.driver.executeScript(
+            "return document.readyState === 'complete' && !document.querySelector('div.animate-pulse, [aria-label=\"Loading page\"]') && Array.from(document.querySelectorAll('h1')).some(function (el) { return !el.closest('[hidden]') && window.getComputedStyle(el).display !== 'none'; });"
+          ),
         config.explicitWaitMs
       );
     }
@@ -36,6 +39,19 @@ class BasePage {
     await this.driver.executeScript("arguments[0].scrollIntoView({block:'center'});", el);
     await el.click();
     return el;
+  }
+
+  async waitForUrl(matcher, timeout = config.explicitWaitMs) {
+    await this.driver.wait(async () => {
+      const current = await this.driver.getCurrentUrl().catch(() => "");
+      return typeof matcher === "function" ? matcher(current) : current.includes(matcher);
+    }, timeout);
+    return this.driver.getCurrentUrl();
+  }
+
+  async clickAndWaitUrl(locator, matcher, timeout = config.explicitWaitMs) {
+    await this.click(locator);
+    return this.waitForUrl(matcher, timeout);
   }
 
   async typeText(locator, text, clearFirst = true) {

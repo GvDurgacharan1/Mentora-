@@ -17,12 +17,6 @@ export async function POST(
 
   const session = await getVerifiedServerSession(request);
 
-  const classRef = db.collection(COLLECTIONS.CLASSES).doc(id);
-  const snap = await classRef.get();
-  if (!snap.exists) {
-    return NextResponse.json({ error: "Classroom not found" }, { status: 404 });
-  }
-  const cls = snap.data() as OnlineClass;
   let userId = session.uid;
   let role = session.profile?.role;
   if (!userId || !role) {
@@ -32,6 +26,13 @@ export async function POST(
     if (!verified) return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     role = verified.role;
   }
+
+  const classRef = db.collection(COLLECTIONS.CLASSES).doc(id);
+  const snap = await classRef.get();
+  if (!snap.exists) {
+    return NextResponse.json({ error: "Classroom not found" }, { status: 404 });
+  }
+  const cls = snap.data() as OnlineClass;
   if (cls.teacher_id !== userId && role !== "admin") {
     return NextResponse.json({ error: "Only the assigned teacher can start the live class." }, { status: 403 });
   }

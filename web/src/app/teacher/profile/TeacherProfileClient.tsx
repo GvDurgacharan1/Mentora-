@@ -3,7 +3,7 @@
 import React, { useState } from "react";
 import { AlertTriangle, Award, CheckCircle2, RefreshCw, Save, Upload } from "lucide-react";
 import { doc, setDoc, updateDoc } from "firebase/firestore";
-import { ref, uploadBytes } from "firebase/storage";
+import { getDownloadURL, ref, uploadBytes } from "firebase/storage";
 import { getFirebaseDb, getFirebaseStorage } from "@/lib/firebase/client";
 import { COLLECTIONS, STORAGE_BUCKETS } from "@/lib/firebase/collections";
 import { StatusBadge } from "@/components/StatusBadge";
@@ -39,6 +39,8 @@ export function TeacherProfileClient({
   const [verificationStatus, setVerificationStatus] = useState(
     teacherProfile?.verification_status || "pending"
   );
+  const [avatarUrl, setAvatarUrl] = useState(profile.avatar_url || "");
+  const [avatarUploading, setAvatarUploading] = useState(false);
 
   const [qualifications, setQualifications] = useState<Qualification[]>(initialQualifications);
   const [qualTitle, setQualTitle] = useState("");
@@ -50,6 +52,42 @@ export function TeacherProfileClient({
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+
+  const handleAvatarUpload = async (file?: File) => {
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      setErr("Choose an image file for your profile photo.");
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setErr("Profile photos must be 5 MB or smaller.");
+      return;
+    }
+    const db = getFirebaseDb();
+    const storage = getFirebaseStorage();
+    if (!db || !storage) {
+      setErr("Firebase Storage is not configured.");
+      return;
+    }
+    setAvatarUploading(true);
+    setErr(null);
+    try {
+      const ext = file.name.split(".").pop() || "jpg";
+      const path = `${STORAGE_BUCKETS.AVATARS_PREFIX}/${profile.id}/avatar_${Date.now()}.${ext}`;
+      await uploadBytes(ref(storage, path), file, { contentType: file.type });
+      const url = await getDownloadURL(ref(storage, path));
+      await updateDoc(doc(db, COLLECTIONS.PROFILES, profile.id), {
+        avatar_url: url,
+        updated_at: new Date().toISOString(),
+      });
+      setAvatarUrl(url);
+      setMsg("Profile photo updated.");
+    } catch (error) {
+      setErr(error instanceof Error ? error.message : "Profile photo upload failed.");
+    } finally {
+      setAvatarUploading(false);
+    }
+  };
 
   const completion = computeProfileCompletion(
     { ...profile, full_name: fullName, phone },
@@ -223,6 +261,15 @@ export function TeacherProfileClient({
         <div className="flex items-center justify-between">
           <h2 className="text-lg font-bold">Professional Educator Profile</h2>
           <StatusBadge status={verificationStatus} />
+        </div>
+        <div className="flex items-center gap-3">
+          <div className="flex h-14 w-14 items-center justify-center overflow-hidden rounded-2xl bg-gradient-to-br from-blue-700 to-purple-600 text-lg font-bold text-white">
+            {avatarUrl ? <img src={avatarUrl} alt={fullName || "Profile photo"} className="h-full w-full object-cover" /> : (fullName || profile.email).charAt(0).toUpperCase()}
+          </div>
+          <label className={`inline-flex cursor-pointer items-center gap-2 rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-semibold dark:border-slate-700 ${avatarUploading ? "opacity-60" : "hover:bg-slate-50 dark:hover:bg-slate-800"}`}>
+            <Upload className="h-3.5 w-3.5" /> {avatarUploading ? "Uploading…" : "Upload Profile Photo"}
+            <input type="file" accept="image/*" disabled={avatarUploading} className="hidden" onChange={(event) => void handleAvatarUpload(event.target.files?.[0])} />
+          </label>
         </div>
         <div className="grid gap-4 sm:grid-cols-2">
           <div>

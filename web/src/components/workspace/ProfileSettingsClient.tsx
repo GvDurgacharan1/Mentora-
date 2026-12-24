@@ -33,6 +33,7 @@ export function ProfileSettingsClient({
   const [goals, setGoals] = useState(studentProfile?.learning_goals || "");
   const [school, setSchool] = useState(studentProfile?.school_or_institution || "");
   const [avatarUrl, setAvatarUrl] = useState(profile.avatar_url || "");
+  const [avatarUploading, setAvatarUploading] = useState(false);
   const [newPassword, setNewPassword] = useState("");
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
@@ -58,6 +59,12 @@ export function ProfileSettingsClient({
   const handleAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    const input = e.currentTarget;
+    if (!file.type.startsWith("image/") || file.size > 5 * 1024 * 1024) {
+      setErr("Choose an image up to 5 MB.");
+      e.target.value = "";
+      return;
+    }
     const db = getFirebaseDb();
     const storage = getFirebaseStorage();
     if (!db || !storage) {
@@ -65,6 +72,8 @@ export function ProfileSettingsClient({
       return;
     }
 
+    setAvatarUploading(true);
+    setErr(null);
     try {
       const ext = file.name.split(".").pop() || "png";
       const storageRef = ref(storage, `${STORAGE_BUCKETS.AVATARS_PREFIX}/${profile.id}/avatar_${Date.now()}.${ext}`);
@@ -78,6 +87,9 @@ export function ProfileSettingsClient({
       setMsg("Avatar updated.");
     } catch (error) {
       setErr(error instanceof Error ? error.message : "Avatar upload failed.");
+    } finally {
+      setAvatarUploading(false);
+      input.value = "";
     }
   };
 
@@ -182,10 +194,10 @@ export function ProfileSettingsClient({
                 (fullName || profile.email).charAt(0).toUpperCase()
               )}
             </div>
-            <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-semibold hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800">
+            <label className={`inline-flex items-center gap-2 rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-semibold dark:border-slate-700 ${avatarUploading ? "cursor-wait opacity-60" : "cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800"}`}>
               <Upload className="h-3.5 w-3.5" />
-              Upload Photo
-              <input type="file" accept="image/*" className="hidden" onChange={handleAvatarUpload} />
+              {avatarUploading ? "Uploading…" : "Upload Photo"}
+              <input type="file" accept="image/*" disabled={avatarUploading} className="hidden" onChange={handleAvatarUpload} />
             </label>
           </div>
 

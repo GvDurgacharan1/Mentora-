@@ -7,9 +7,22 @@ import { getServerAiConfig } from "@/lib/env";
 import {
   AI_ACADEMIC_DISCLAIMER,
   buildGuidedAcademicChatReply,
+  buildGuidedTeacherChatReply,
   callServerAiModel,
 } from "@/lib/ai/engine";
-import type { AiChatMessage, StudentProfile } from "@/types/database";
+import type { AiChatMessage, StudentProfile, TeacherProfile } from "@/types/database";
+
+function resolveTeacherIntent(intent: string, message: string): string {
+  if (["lesson_plan", "practice_questions", "student_feedback", "class_prep"].includes(intent)) {
+    return intent;
+  }
+  const text = `${intent} ${message}`.toLowerCase();
+  if (/\b(lesson|teach|teaching|curriculum|lesson plan)\b/.test(text)) return "lesson_plan";
+  if (/\b(quiz|practice question|worksheet|exercise)\b/.test(text)) return "practice_questions";
+  if (/\b(feedback|review|comment on|student work)\b/.test(text)) return "student_feedback";
+  if (/\b(class prep|prepare for class|session checklist|warm.?up)\b/.test(text)) return "class_prep";
+  return intent;
+}
 
 export async function GET(request: Request) {
   const db = getAdminDb();
@@ -20,6 +33,9 @@ export async function GET(request: Request) {
   const session = await getVerifiedServerSession(request);
   if (!session.uid) {
     return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+  }
+  if (session.profile?.role !== "student" && session.profile?.role !== "teacher") {
+    return NextResponse.json({ error: "The AI assistant is available to student and teacher accounts." }, { status: 403 });
   }
 
   const aiConfig = getServerAiConfig();
@@ -48,6 +64,10 @@ export async function POST(request: Request) {
   if (!session.uid) {
     return NextResponse.json({ error: "Authentication required" }, { status: 401 });
   }
+  const role = session.profile?.role;
+  if (role !== "student" && role !== "teacher") {
+    return NextResponse.json({ error: "The AI assistant is available to student and teacher accounts." }, { status: 403 });
+  }
 
   const aiConfig = getServerAiConfig();
   if (!aiConfig.enabled) {
@@ -57,32 +77,67 @@ export async function POST(request: Request) {
     );
   }
 
+  let payload: unknown;
   try {
-    const { message, intent = "general", contextNotes = "" } = await request.json();
-    const cleanMsg = String(message || "").trim();
-    if (!cleanMsg) {
-      return NextResponse.json({ error: "Message cannot be empty" }, { status: 400 });
-    }
+    payload = await request.json();
+  } catch {
+    return NextResponse.json({ error: "Invalid AI chat payload." }, { status: 400 });
+  }
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    return NextResponse.json({ error: "Invalid AI chat payload." }, { status: 400 });
+  }
 
-    const sp = await getDocById<StudentProfile>(db, COLLECTIONS.STUDENT_PROFILES, session.uid);
+  const body = payload as Record<string, unknown>;
+  const cleanMsg = String(body.message || "").trim();
+  const requestedIntent = String(body.intent || "general").slice(0, 48);
+  const contextNotes = String(body.contextNotes || "");
+  if (!cleanMsg) {
+    return NextResponse.json({ error: "Message cannot be empty" }, { status: 400 });
+  }
+  if (cleanMsg.length > 1200) {
+    return NextResponse.json({ error: "Messages must be 1,200 characters or fewer." }, { status: 400 });
+  }
+  const cleanIntent = role === "teacher" ? resolveTeacherIntent(requestedIntent, cleanMsg) : requestedIntent;
 
-    const systemPrompt = [
-      "You are MENTORA AI, an optional educational study assistant for students on the MENTORA tutoring platform.",
-      "Capabilities: explain complex concepts clearly, generate structured practice questions, summarize student notes/materials, prepare exam checklists, suggest study plans, and help formulate smart questions to ask their human educator.",
-      "Rules: Never claim to be a certified human teacher; encourage students to confirm exam rules or graded coursework with a verified MENTORA educator; stay concise and structured.",
-      sp
-        ? `Student Academic Profile: Level=${sp.grade_level || "General"}, Course=${sp.course || "General"}, Goals=${sp.learning_goals || "Learning"}.`
-        : "",
-    ]
-      .filter(Boolean)
-      .join("\n");
+  try {
+    const studentContext = role === "student"
+      ? await getDocById<StudentProfile>(db, COLLECTIONS.STUDENT_PROFILES, session.uid).catch(() => null)
+      : null;
+    const teacherContext = role === "teacher"
+      ? await getDocById<TeacherProfile>(db, COLLECTIONS.TEACHER_PROFILES, session.uid).catch(() => null)
+      : null;
+    const teacherSubjects = Array.isArray(teacherContext?.preferred_subjects)
+      ? teacherContext.preferred_subjects.filter((subject): subject is string => typeof subject === "string").join(", ")
+      : typeof teacherContext?.preferred_subjects === "string"
+        ? teacherContext.preferred_subjects
+        : "not specified";
+
+    const systemPrompt = role === "student"
+      ? [
+          "You are MENTORA AI, a student learning and portal assistant.",
+          "Help explain concepts, create practice, organize study, prepare questions for a tutor, and give accurate help navigating student bookings, classes, messages, and learning progress.",
+          "Do not claim to be a human educator or give certainty about grading, exams, payments, or platform records you cannot see. Encourage the student to confirm important academic decisions with a verified MENTORA educator.",
+          studentContext
+            ? `Student learning context: level=${studentContext.grade_level || "General"}; course=${studentContext.course || "General"}; goals=${studentContext.learning_goals || "Learning"}.`
+            : "",
+        ].filter(Boolean).join("\n")
+      : [
+          "You are MENTORA AI, a private teaching assistant for a MENTORA educator.",
+          "Help draft lesson plans, warm-ups, practice questions, class preparation checklists, recap outlines, and clear supportive feedback. Keep drafts practical and easy for a teacher to review.",
+          "Never invent student records, achievements, grades, course requirements, or platform activity. Do not reveal private student information. Ask for anonymized context when needed. Label generated material as a draft and leave professional judgment with the teacher.",
+          teacherContext
+            ? `Teacher context: headline=${teacherContext.headline || "Educator"}; subjects=${teacherSubjects}; methodology=${teacherContext.teaching_methodology || "not specified"}.`
+            : "",
+        ].filter(Boolean).join("\n");
 
     const userPrompt = contextNotes
-      ? `Intent: ${intent}\nContext Material/Notes:\n${String(contextNotes).slice(0, 3000)}\n\nStudent Question:\n${cleanMsg}`
-      : `Intent: ${intent}\nStudent Request:\n${cleanMsg}`;
+      ? `Intent: ${cleanIntent}\nContext notes:\n${String(contextNotes).slice(0, 3000)}\n\nRequest:\n${cleanMsg}`
+      : `Intent: ${cleanIntent}\nRequest:\n${cleanMsg}`;
 
     const llmRes = await callServerAiModel(systemPrompt, userPrompt);
-    const replyContent = llmRes.text || buildGuidedAcademicChatReply(intent, cleanMsg);
+    const replyContent = llmRes.text || (role === "teacher"
+      ? buildGuidedTeacherChatReply(cleanIntent, cleanMsg)
+      : buildGuidedAcademicChatReply(cleanIntent, cleanMsg));
     const now = Date.now();
 
     const userRef = db.collection(COLLECTIONS.AI_CHAT_MESSAGES).doc();
@@ -94,7 +149,7 @@ export async function POST(request: Request) {
       role: "user",
       mode: "assistant",
       content: cleanMsg,
-      metadata: { intent },
+      metadata: { intent: cleanIntent, portalRole: role },
       is_saved: false,
       created_at: new Date(now).toISOString(),
     };
@@ -104,7 +159,7 @@ export async function POST(request: Request) {
       role: "assistant",
       mode: "assistant",
       content: replyContent,
-      metadata: { intent, provider: llmRes.provider, isAiGenerated: true },
+      metadata: { intent: cleanIntent, portalRole: role, provider: llmRes.provider, isAiGenerated: true },
       is_saved: false,
       created_at: new Date(now + 5).toISOString(),
     };
@@ -112,16 +167,30 @@ export async function POST(request: Request) {
     const batch = db.batch();
     batch.set(userRef, userDoc);
     batch.set(asstRef, asstDoc);
-    await batch.commit();
+    let persistenceWarning = false;
+    try {
+      await batch.commit();
+    } catch (error) {
+      persistenceWarning = true;
+      const errorCode = typeof error === "object" && error && "code" in error
+        ? String((error as { code?: unknown }).code)
+        : "unknown";
+      console.error("MENTORA AI chat history could not be saved", { code: errorCode });
+    }
 
     return NextResponse.json({
       ok: true,
       provider: llmRes.provider,
       disclaimer: AI_ACADEMIC_DISCLAIMER,
+      persistenceWarning,
       messages: [userDoc, asstDoc],
     });
-  } catch {
-    return NextResponse.json({ error: "Invalid AI chat request" }, { status: 400 });
+  } catch (error) {
+    const errorCode = typeof error === "object" && error && "code" in error
+      ? String((error as { code?: unknown }).code)
+      : "unknown";
+    console.error("MENTORA AI chat processing failed", { code: errorCode });
+    return NextResponse.json({ error: "MENTORA AI could not complete that request. Please try again." }, { status: 500 });
   }
 }
 

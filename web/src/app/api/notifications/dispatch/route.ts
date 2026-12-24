@@ -3,7 +3,6 @@ import { getAdminDb, getFirebaseAdminApp } from "@/lib/firebase/admin";
 import { getMessaging } from "firebase-admin/messaging";
 import { COLLECTIONS } from "@/lib/firebase/collections";
 import { getVerifiedServerSession } from "@/lib/firebase/session";
-import { buildConversationId } from "@/lib/firebase/transactions";
 
 export async function POST(request: Request) {
   const db = getAdminDb();
@@ -21,16 +20,13 @@ export async function POST(request: Request) {
     const targetUserId = String(recipientUserId || session.uid);
 
     if (targetUserId !== session.uid && session.profile.role !== "admin") {
-      const partA = await db
-        .collection(COLLECTIONS.CONVERSATION_PARTICIPANTS)
-        .doc(`${buildConversationId(session.uid, targetUserId)}_${session.uid}`)
-        .get();
-      const partB = await db
-        .collection(COLLECTIONS.CONVERSATION_PARTICIPANTS)
-        .doc(`${buildConversationId(targetUserId, session.uid)}_${session.uid}`)
-        .get();
-
-      if (!partA.exists && !partB.exists) {
+      const linkedConversations = await Promise.all([
+        db.collection(COLLECTIONS.CONVERSATIONS).where("student_id", "==", session.uid).get(),
+        db.collection(COLLECTIONS.CONVERSATIONS).where("teacher_id", "==", session.uid).get(),
+      ]);
+      const hasLinkedConversation = linkedConversations[0].docs.some((item) => item.data().teacher_id === targetUserId) ||
+        linkedConversations[1].docs.some((item) => item.data().student_id === targetUserId);
+      if (!hasLinkedConversation) {
         return NextResponse.json({ error: "Forbidden notification target" }, { status: 403 });
       }
     }

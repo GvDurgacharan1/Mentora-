@@ -48,6 +48,7 @@ export default async function StudentMessagesPage() {
       <ChatWorkspace
         userId={profile.id}
         userRole={profile.role}
+        timeZone={profile.timezone}
         initialConversations={conversations}
         initialUnreadCounts={initialUnread}
       />

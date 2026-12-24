@@ -9,6 +9,10 @@ class AuthPage extends BasePage {
     return By.css('input[type="email"]');
   }
 
+  get loginIdentifierInput() {
+    return By.css('input[autocomplete="username"], input[type="email"]');
+  }
+
   get passwordInput() {
     return By.css('input[type="password"]');
   }

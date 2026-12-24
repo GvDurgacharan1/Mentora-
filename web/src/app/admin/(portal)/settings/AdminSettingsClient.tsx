@@ -1,6 +1,11 @@
 "use client";
 
 import React, { useState } from "react";
+import { Camera } from "lucide-react";
+import { doc, updateDoc } from "firebase/firestore";
+import { getDownloadURL, ref, uploadBytes } from "firebase/storage";
+import { getFirebaseDb, getFirebaseStorage } from "@/lib/firebase/client";
+import { COLLECTIONS, STORAGE_BUCKETS } from "@/lib/firebase/collections";
 
 interface SettingRow {
   key: string;
@@ -9,9 +14,12 @@ interface SettingRow {
 }
 
 export function AdminSettingsClient({
+  adminId,
+  initialAvatarUrl,
   initialSettings,
 }: {
-  adminId?: string;
+  adminId: string;
+  initialAvatarUrl: string;
   initialSettings: SettingRow[];
 }) {
   const [settings, setSettings] = useState(initialSettings);
@@ -20,6 +28,38 @@ export function AdminSettingsClient({
   );
   const [msg, setMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
   const [savingKey, setSavingKey] = useState<string | null>(null);
+  const [avatarUrl, setAvatarUrl] = useState(initialAvatarUrl);
+  const [avatarBusy, setAvatarBusy] = useState(false);
+  const [avatarError, setAvatarError] = useState("");
+
+  const uploadAvatar = async (file?: File) => {
+    if (!file) return;
+    if (!file.type.startsWith("image/") || file.size > 5 * 1024 * 1024) {
+      setAvatarError("Choose an image up to 5 MB.");
+      return;
+    }
+    const db = getFirebaseDb();
+    const storage = getFirebaseStorage();
+    if (!db || !storage) {
+      setAvatarError("Firebase Storage is not configured.");
+      return;
+    }
+    setAvatarBusy(true);
+    setAvatarError("");
+    try {
+      const ext = file.name.split(".").pop() || "jpg";
+      const path = `${STORAGE_BUCKETS.AVATARS_PREFIX}/${adminId}/avatar_${Date.now()}.${ext}`;
+      const storageRef = ref(storage, path);
+      await uploadBytes(storageRef, file, { contentType: file.type });
+      const url = await getDownloadURL(storageRef);
+      await updateDoc(doc(db, COLLECTIONS.PROFILES, adminId), { avatar_url: url, updated_at: new Date().toISOString() });
+      setAvatarUrl(url);
+    } catch (error) {
+      setAvatarError(error instanceof Error ? error.message : "Profile photo upload failed.");
+    } finally {
+      setAvatarBusy(false);
+    }
+  };
 
   const saveSettingValue = async (key: string, parsed: unknown, description?: string) => {
     setSavingKey(key);
@@ -60,6 +100,16 @@ export function AdminSettingsClient({
 
   return (
     <div className="space-y-4">
+      <section className="flex flex-wrap items-center gap-3 rounded-2xl border border-blue-100 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex h-14 w-14 items-center justify-center overflow-hidden rounded-2xl bg-gradient-to-br from-blue-700 to-purple-600 text-lg font-bold text-white">
+          {avatarUrl ? <img src={avatarUrl} alt="Admin profile" className="h-full w-full object-cover" /> : "A"}
+        </div>
+        <label className={`inline-flex cursor-pointer items-center gap-2 rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-semibold dark:border-slate-700 ${avatarBusy ? "opacity-60" : "hover:bg-slate-50 dark:hover:bg-slate-800"}`}>
+          <Camera className="h-3.5 w-3.5" /> {avatarBusy ? "Uploading…" : "Upload profile photo"}
+          <input type="file" accept="image/*" disabled={avatarBusy} className="hidden" onChange={(event) => void uploadAvatar(event.target.files?.[0])} />
+        </label>
+        {avatarError && <span className="basis-full text-xs text-red-600">{avatarError}</span>}
+      </section>
       {msg && (
         <div
           className={`rounded-xl px-4 py-3 text-sm font-medium ${

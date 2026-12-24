@@ -477,3 +477,65 @@ export function buildGuidedAcademicChatReply(intent: string, prompt: string): st
       ].join("\n");
   }
 }
+
+/** Practical teacher-facing drafts that remain subject to educator review. */
+export function buildGuidedTeacherChatReply(intent: string, prompt: string): string {
+  const clean = prompt.trim();
+  switch (intent) {
+    case "lesson_plan":
+      return [
+        `### Lesson plan draft`,
+        `Focus: "${clean}"`,
+        ``,
+        `1. **Warm-up (5 min):** Ask a quick question that checks the prerequisite idea.`,
+        `2. **Learning goal (3 min):** State one observable outcome for the session.`,
+        `3. **Model (10 min):** Demonstrate a worked example and narrate the decisions.`,
+        `4. **Guided practice (15 min):** Solve one example together, then let the learner lead the next.`,
+        `5. **Independent check (7 min):** Give a short task aligned to the learning goal.`,
+        `6. **Exit ticket (5 min):** Ask the learner to explain one idea and name one question.`,
+        ``,
+        `Adjust the timings and examples to the learner's level and your course requirements.`,
+      ].join("\n");
+    case "practice_questions":
+      return [
+        `### Practice set draft`,
+        `Topic: "${clean}"`,
+        ``,
+        `1. **Recall:** Define the key term or rule and give one example.`,
+        `2. **Apply:** Work through a new example and show each step.`,
+        `3. **Explain:** Compare two approaches and justify which is more suitable.`,
+        `4. **Reflect:** Identify a likely misconception and write a check for it.`,
+        ``,
+        `Review the wording, difficulty, and answer key before sharing with students.`,
+      ].join("\n");
+    case "student_feedback":
+      return [
+        `### Feedback draft`,
+        `Use this structure for "${clean}":`,
+        ``,
+        `- **What is working:** Name one specific strength and point to evidence.`,
+        `- **Next step:** Identify one skill to improve and describe a small action to practice it.`,
+        `- **Encouragement:** Set a realistic next goal and invite the learner to ask questions.`,
+        ``,
+        `Keep feedback respectful, specific, and based on work you have reviewed.`,
+      ].join("\n");
+    case "class_prep":
+      return [
+        `### Class preparation checklist`,
+        `For: "${clean}"`,
+        ``,
+        `- Confirm the session goal and the learner's starting point.`,
+        `- Prepare one warm-up, one modeled example, and two practice tasks.`,
+        `- Check that any links or files open and are appropriate for the learner.`,
+        `- Leave time for questions, a recap, and one clear next step.`,
+      ].join("\n");
+    default:
+      return [
+        `### Teaching support`,
+        `Request: "${clean}"`,
+        ``,
+        `I can help draft lesson outlines, practice questions, class recaps, and student feedback.`,
+        `Share the subject and learner level for a more focused draft. Review generated material before using it in class.`,
+      ].join("\n");
+  }
+}

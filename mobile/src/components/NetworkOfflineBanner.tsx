@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { AppState, Pressable, StyleSheet, Text, View } from "react-native";
+import { AppState, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { WifiOff } from "lucide-react-native";
 import { useMentoraTheme } from "@/constants/mentoraTheme";
+import { webApiBaseUrl } from "@/lib/firebase";
 
 export function NetworkOfflineBanner() {
   const { colors } = useMentoraTheme();
@@ -9,30 +10,46 @@ export function NetworkOfflineBanner() {
   const [checking, setChecking] = useState(false);
 
   const probeNetwork = useCallback(async () => {
+    if (Platform.OS === "web") {
+      setOffline(typeof navigator !== "undefined" && !navigator.onLine);
+      setChecking(false);
+      return;
+    }
     setChecking(true);
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 4500);
     try {
-      const controller = new AbortController();
-      const t = setTimeout(() => controller.abort(), 4500);
-      await fetch("https://clients3.google.com/generate_204", {
-        method: "HEAD",
+      const response = await fetch(`${webApiBaseUrl}/api/health`, {
+        cache: "no-store",
         signal: controller.signal,
       });
-      clearTimeout(t);
-      setOffline(false);
+      setOffline(!response.ok);
     } catch {
       setOffline(true);
     } finally {
+      clearTimeout(timeout);
       setChecking(false);
     }
   }, []);
 
   useEffect(() => {
-    probeNetwork();
+    if (Platform.OS === "web") {
+      const syncBrowserStatus = () => setOffline(!navigator.onLine);
+      syncBrowserStatus();
+      window.addEventListener("online", syncBrowserStatus);
+      window.addEventListener("offline", syncBrowserStatus);
+      return () => {
+        window.removeEventListener("online", syncBrowserStatus);
+        window.removeEventListener("offline", syncBrowserStatus);
+      };
+    }
+    const initialCheck = setTimeout(() => void probeNetwork(), 0);
     const timer = setInterval(probeNetwork, 20000);
     const sub = AppState.addEventListener("change", (state) => {
       if (state === "active") probeNetwork();
     });
     return () => {
+      clearTimeout(initialCheck);
       clearInterval(timer);
       sub.remove();
     };

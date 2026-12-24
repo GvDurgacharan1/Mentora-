@@ -328,4 +328,51 @@ describe("MENTORA AI Engine, Grounded Recommendations & Optional Security (Fireb
     const updatedPlanJson = await patchPlanRes.json();
     expect(updatedPlanJson.plan.plan_items[0].completed).toBe(true);
   });
+
+  it("teacher chat returns a lesson draft for plain-language requests and keeps answers available if saving fails", async () => {
+    mockAdminDb.current = createAiDb();
+    mockSession.current = {
+      configured: true,
+      uid: "teacher-1",
+      email: "teacher@example.test",
+      emailVerified: true,
+      profile: { id: "teacher-1", role: "teacher" },
+    };
+
+    const chatRes = await chatPost(
+      new Request("http://localhost:3000/api/ai/chat", {
+        method: "POST",
+        body: JSON.stringify({ message: "Plan a lesson for Python" }),
+      })
+    );
+    expect(chatRes.status).toBe(200);
+    const chatJson = await chatRes.json();
+    expect(chatJson.messages[1].content).toContain("Lesson plan draft");
+    expect(chatJson.messages[1].metadata.portalRole).toBe("teacher");
+    expect(chatJson.persistenceWarning).toBe(false);
+
+    const failingDb = createAiDb();
+    const originalBatch = failingDb.batch.bind(failingDb);
+    failingDb.batch = () => {
+      const batch = originalBatch();
+      return {
+        ...batch,
+        async commit() {
+          throw Object.assign(new Error("test write failure"), { code: "permission-denied" });
+        },
+      };
+    };
+    mockAdminDb.current = failingDb;
+
+    const degradedRes = await chatPost(
+      new Request("http://localhost:3000/api/ai/chat", {
+        method: "POST",
+        body: JSON.stringify({ message: "Plan a lesson for Python" }),
+      })
+    );
+    expect(degradedRes.status).toBe(200);
+    const degradedJson = await degradedRes.json();
+    expect(degradedJson.messages[1].content).toContain("Lesson plan draft");
+    expect(degradedJson.persistenceWarning).toBe(true);
+  });
 });

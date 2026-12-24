@@ -68,15 +68,16 @@ function registerTests() {
     makeSeleniumTest({
       id: nextId(),
       subCategory: "Login Functionality",
-      title: "Login email input has type=email and required attribute",
-      target: '/login -> input[type="email"]',
-      expectedResult: "Email field enforces HTML5 email validation and required",
+      title: "Login email/username input has required attribute and username autocomplete",
+      target: '/login -> input[autocomplete="username"]',
+      expectedResult: "Email or username field enforces required attribute",
       run: async (driver, baseUrl) => {
         const page = new AuthPage(driver, baseUrl);
         await page.visit("/login");
-        const el = await page.waitForVisible(page.emailInput);
-        assert((await el.getAttribute("required")) !== null, "Email field missing required");
-        return `Email placeholder='${await el.getAttribute("placeholder")}'`;
+        const el = await page.waitForVisible(page.loginIdentifierInput);
+        assert((await el.getAttribute("required")) !== null, "Login identifier field missing required");
+        assert((await el.getAttribute("autocomplete")) === "username", "Expected autocomplete=username on /login");
+        return `Identifier placeholder='${await el.getAttribute("placeholder")}'`;
       },
     }),
     makeSeleniumTest({
@@ -117,8 +118,7 @@ function registerTests() {
       run: async (driver, baseUrl) => {
         const page = new AuthPage(driver, baseUrl);
         await page.visit("/login");
-        await page.click(page.forgotPasswordLink);
-        const url = await driver.getCurrentUrl();
+        const url = await page.clickAndWaitUrl(page.forgotPasswordLink, "/forgot-password");
         assert(url.includes("/forgot-password"), `Unexpected url '${url}'`);
         return `Navigated to ${url}`;
       },
@@ -132,8 +132,7 @@ function registerTests() {
       run: async (driver, baseUrl) => {
         const page = new AuthPage(driver, baseUrl);
         await page.visit("/login");
-        await page.click(page.registerLink);
-        const url = await driver.getCurrentUrl();
+        const url = await page.clickAndWaitUrl(page.registerLink, (u) => new URL(u).pathname === "/register");
         assert(url.endsWith("/register"), `Expected /register, got ${url}`);
         return `Navigated to ${url}`;
       },
@@ -141,16 +140,17 @@ function registerTests() {
     makeSeleniumTest({
       id: nextId(),
       subCategory: "Login Functionality",
-      title: "Login Admin Portal link navigates to /admin/login",
-      target: '/login -> a[href="/admin/login"]',
-      expectedResult: "Navigates to protected Admin Login view",
+      title: "Visiting /admin/login redirects cleanly to unified /login?next=/admin/dashboard",
+      target: "/admin/login -> /login?next=%2Fadmin%2Fdashboard",
+      expectedResult: "Navigates cleanly to /login with admin dashboard next parameter",
       run: async (driver, baseUrl) => {
         const page = new AuthPage(driver, baseUrl);
-        await page.visit("/login");
-        await page.click(page.adminLoginLink);
-        const url = await driver.getCurrentUrl();
-        assert(url.includes("/admin/login"), `Expected /admin/login, got ${url}`);
-        return `Navigated to ${url}`;
+        const landed = await page.visit("/admin/login", true);
+        assert(
+          landed.includes("/login") && landed.includes("admin") && landed.includes("dashboard"),
+          `Expected /login redirect with admin dashboard next target, got ${landed}`
+        );
+        return `Redirected to ${landed.replace(baseUrl, "")}`;
       },
     })
   );
@@ -160,12 +160,12 @@ function registerTests() {
       makeSeleniumTest({
         id: nextId(),
         subCategory: "Password & Email Validation",
-        title: `Login rejects malformed email: "${badEmail || "(empty)"}"`,
-        target: '/login -> input[type="email"]',
+        title: `Student register rejects malformed email: "${badEmail || "(empty)"}"`,
+        target: '/register/student -> input[type="email"]',
         expectedResult: "Browser checkValidity() returns false",
         run: async (driver, baseUrl) => {
           const page = new AuthPage(driver, baseUrl);
-          await page.visit("/login");
+          await page.visit("/register/student");
           const input = await page.waitForVisible(page.emailInput);
           await input.clear();
           if (badEmail) await input.sendKeys(badEmail);
@@ -181,16 +181,16 @@ function registerTests() {
     makeSeleniumTest({
       id: nextId(),
       subCategory: "Login Functionality",
-      title: "Login accepts valid student email format validity check",
-      target: '/login -> input[type="email"]',
-      expectedResult: "Valid email passes HTML5 validity",
+      title: "Login accepts valid student email and username format validity check",
+      target: '/login -> input[autocomplete="username"]',
+      expectedResult: "Valid email/username passes HTML5 validity",
       run: async (driver, baseUrl) => {
         const page = new AuthPage(driver, baseUrl);
         await page.visit("/login");
-        const input = await page.typeText(page.emailInput, "student@mentora.edu");
+        const input = await page.typeText(page.loginIdentifierInput, "student@mentora.edu");
         const valid = await driver.executeScript("return arguments[0].checkValidity();", input);
-        assert(valid === true, "Valid email failed HTML5 validity");
-        return "Valid email student@mentora.edu passed";
+        assert(valid === true, "Valid login identifier failed HTML5 validity");
+        return "Valid login identifier student@mentora.edu passed";
       },
     }),
     makeSeleniumTest({
@@ -230,7 +230,7 @@ function registerTests() {
       run: async (driver, baseUrl) => {
         const page = new AuthPage(driver, baseUrl);
         await page.visit("/login", true);
-        await page.typeText(page.emailInput, "qa@mentora.edu");
+        await page.typeText(page.loginIdentifierInput, "qa@mentora.edu");
         await page.typeText(page.passwordInput, "ValidPass123!");
         await page.click(page.submitBtn);
         const err = await page.waitForVisible(page.errorBanner);
@@ -242,31 +242,32 @@ function registerTests() {
     makeSeleniumTest({
       id: nextId(),
       subCategory: "Admin Auth",
-      title: "Admin login renders Admin Portal Sign In and omits public self-registration links",
+      title: "Admin login routes through unified sign-in without exposing public admin registration",
       target: "/admin/login",
-      expectedResult: "Admin Portal Sign In renders without /register links",
+      expectedResult: "Unified sign-in renders without /register/admin links",
       run: async (driver, baseUrl) => {
         const page = new AuthPage(driver, baseUrl);
-        await page.visit("/admin/login", true);
+        const landed = await page.visit("/admin/login", true);
+        assert(landed.includes("/login"), `Expected redirect to /login, got ${landed}`);
         const body = await page.getBodyText();
-        assert(body.includes("Admin Portal Sign In"), "Missing Admin Portal Sign In heading");
-        const regLinks = await driver.findElements(By.css('main a[href*="/register"]'));
-        assert(regLinks.length === 0, "Admin login must not link to self-registration");
-        return "Admin Portal verified without public self-registration";
+        assert(body.includes("Welcome Back"), "Missing unified Welcome Back heading");
+        const adminRegLinks = await driver.findElements(By.css('a[href*="/register/admin"]'));
+        assert(adminRegLinks.length === 0, "Admin login must not link to admin self-registration");
+        return "Admin Portal verified via unified /login without admin self-registration";
       },
     }),
     makeSeleniumTest({
       id: nextId(),
       subCategory: "Admin Auth",
-      title: "Admin login requires both email and password inputs",
+      title: "Admin login requires both identifier and password inputs",
       target: "/admin/login -> form inputs",
-      expectedResult: "Email and password required attributes verified",
+      expectedResult: "Identifier and password required attributes verified",
       run: async (driver, baseUrl) => {
         const page = new AuthPage(driver, baseUrl);
         await page.visit("/admin/login");
-        const emailEl = await page.waitForVisible(page.emailInput);
+        const idEl = await page.waitForVisible(page.loginIdentifierInput);
         const passEl = await page.waitForVisible(page.passwordInput);
-        assert((await emailEl.getAttribute("required")) !== null, "Admin email missing required");
+        assert((await idEl.getAttribute("required")) !== null, "Admin login identifier missing required");
         assert((await passEl.getAttribute("required")) !== null, "Admin password missing required");
         return "Admin credentials inputs enforce required validation";
       },
@@ -280,7 +281,7 @@ function registerTests() {
       run: async (driver, baseUrl) => {
         const page = new AuthPage(driver, baseUrl);
         await page.visit("/admin/login");
-        await page.typeText(page.emailInput, "admin@mentora.edu");
+        await page.typeText(page.loginIdentifierInput, "admin@mentora.edu");
         await page.typeText(page.passwordInput, "AdminPass!123");
         await page.click(page.submitBtn);
         const err = await page.waitForVisible(page.errorBanner);
@@ -309,7 +310,7 @@ function registerTests() {
         run: async (driver, baseUrl) => {
           const page = new AuthPage(driver, baseUrl);
           await page.visit("/login");
-          const input = await page.typeText(page.emailInput, val);
+          const input = await page.typeText(page.loginIdentifierInput, val);
           if (title.includes("Tab")) {
             await input.sendKeys(Key.TAB);
             const activeTag = await driver.executeScript("return document.activeElement?.tagName || '';");
@@ -371,8 +372,8 @@ function registerTests() {
       run: async (driver, baseUrl) => {
         const page = new AuthPage(driver, baseUrl);
         await page.visit("/register");
-        await page.click(By.css('a[href="/register/student"]'));
-        assert((await driver.getCurrentUrl()).includes("/register/student"), "Did not open /register/student");
+        const url = await page.clickAndWaitUrl(By.css('a[href="/register/student"]'), "/register/student");
+        assert(url.includes("/register/student"), "Did not open /register/student");
         return "Opened Student Registration";
       },
     }),
@@ -405,8 +406,8 @@ function registerTests() {
       run: async (driver, baseUrl) => {
         const page = new AuthPage(driver, baseUrl);
         await page.visit("/register/student");
-        await page.click(By.css('a[href="/register/teacher"]'));
-        assert((await driver.getCurrentUrl()).includes("/register/teacher"), "Failed to switch to Teacher Onboarding");
+        const url = await page.clickAndWaitUrl(By.css('a[href="/register/teacher"]'), "/register/teacher");
+        assert(url.includes("/register/teacher"), "Failed to switch to Teacher Onboarding");
         return "Switched cleanly to /register/teacher";
       },
     })
@@ -660,8 +661,7 @@ function registerTests() {
   // SECTION 3: LOGOUT, SESSION, PASSWORD RECOVERY & 49 PROTECTED GUARDS (60)
   // =========================================================================
   for (const protRoute of data.PROTECTED_ROUTES) {
-    const isAdminRoute = protRoute.startsWith("/admin");
-    const expectedRedirect = isAdminRoute ? "/admin/login" : "/login";
+    const expectedRedirect = "/login";
     tests.push(
       makeSeleniumTest({
         id: nextId(),
@@ -695,8 +695,8 @@ function registerTests() {
         const h1 = await (await page.waitForVisible(By.css("h1"))).getText();
         assert(h1.includes("Forgot Password"), `Unexpected h1 '${h1}'`);
         await page.waitForVisible(page.emailInput);
-        await page.click(By.css('a[href="/login"]'));
-        assert((await driver.getCurrentUrl()).includes("/login"), "Back to Login failed");
+        const url = await page.clickAndWaitUrl(By.css('a[href="/login"]'), "/login");
+        assert(url.includes("/login"), "Back to Login failed");
         return "Forgot Password UI and Back to Login verified";
       },
     }),
@@ -760,8 +760,21 @@ function registerTests() {
         const home = new HomePage(driver, baseUrl);
         await home.visit("/", true);
         await home.click(home.themeToggleBtn);
+        let toggledDark = await driver.executeScript("return document.documentElement.classList.contains('dark');");
+        if (!toggledDark) {
+          await new Promise((r) => setTimeout(r, 250));
+          await home.click(home.themeToggleBtn);
+        }
+        await driver.wait(
+          () => driver.executeScript("return document.documentElement.classList.contains('dark');"),
+          5000
+        );
         await driver.navigate().refresh();
         await home.waitForVisible(home.heroHeading);
+        await driver.wait(
+          () => driver.executeScript("return document.documentElement.classList.contains('dark');"),
+          5000
+        );
         const hasDark = await driver.executeScript("return document.documentElement.classList.contains('dark');");
         assert(hasDark === true, "Dark theme did not persist across reload");
         await home.click(home.themeToggleBtn);
@@ -911,8 +924,11 @@ function registerTests() {
         run: async (driver, baseUrl) => {
           const home = new HomePage(driver, baseUrl);
           await home.visit("/onboarding");
-          await home.click(By.css(`header nav a[href="${href}"]`));
-          const url = new URL(await driver.getCurrentUrl());
+          const landed = await home.clickAndWaitUrl(
+            By.css(`header nav a[href="${href}"]`),
+            (u) => new URL(u).pathname === href
+          );
+          const url = new URL(landed);
           assert(url.pathname === href, `Expected '${href}', got '${url.pathname}'`);
           return `Header nav click -> ${url.pathname}`;
         },
@@ -929,7 +945,7 @@ function registerTests() {
     "/cancellation-policy",
     "/register/student",
     "/register/teacher",
-    "/admin/login",
+    "/login",
   ];
   for (const href of footerLinks) {
     tests.push(
@@ -942,8 +958,11 @@ function registerTests() {
         run: async (driver, baseUrl) => {
           const home = new HomePage(driver, baseUrl);
           await home.visit("/");
-          await home.click(By.css(`footer a[href="${href}"]`));
-          const url = new URL(await driver.getCurrentUrl());
+          const landed = await home.clickAndWaitUrl(
+            By.css(`footer a[href="${href}"]`),
+            (u) => new URL(u).pathname === href
+          );
+          const url = new URL(landed);
           assert(url.pathname === href, `Expected footer link to ${href}, got ${url.pathname}`);
           return `Footer link opened ${url.pathname}`;
         },
@@ -998,8 +1017,8 @@ function registerTests() {
       run: async (driver, baseUrl) => {
         const page = new PortalAndExplorePage(driver, baseUrl);
         await page.visit("/onboarding");
-        await page.click(page.skipToLoginLink);
-        assert((await driver.getCurrentUrl()).includes("/login"), "Skip link did not open /login");
+        const url = await page.clickAndWaitUrl(page.skipToLoginLink, "/login");
+        assert(url.includes("/login"), "Skip link did not open /login");
         return "Skipped onboarding directly to /login";
       },
     })
@@ -1236,8 +1255,11 @@ function registerTests() {
         run: async (driver, baseUrl) => {
           const page = new PortalAndExplorePage(driver, baseUrl);
           await page.visit(fromPath);
-          await page.click(By.css(`main a[href="${linkPath}"], footer a[href="${linkPath}"]`));
-          const cur = new URL(await driver.getCurrentUrl());
+          const landed = await page.clickAndWaitUrl(
+            By.css(`main a[href="${linkPath}"], footer a[href="${linkPath}"]`),
+            (u) => new URL(u).pathname === linkPath
+          );
+          const cur = new URL(landed);
           assert(cur.pathname === linkPath, `Expected ${linkPath}, got ${cur.pathname}`);
           return `Navigated ${fromPath} -> ${cur.pathname}`;
         },

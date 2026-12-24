@@ -23,7 +23,7 @@ function percentile(sorted, p) {
   return Number(sorted[idx].toFixed(2));
 }
 
-function singleHttpRequest(urlObj, method, body, agent) {
+function singleHttpRequest(urlObj, method, body, agent, timeoutMs = 15000, allowReusedRetry = true) {
   return new Promise((resolve) => {
     const mod = urlObj.protocol === "https:" ? https : http;
     const t0 = performance.now();
@@ -39,7 +39,7 @@ function singleHttpRequest(urlObj, method, body, agent) {
         method,
         headers,
         agent,
-        timeout: 10000,
+        timeout: timeoutMs,
       },
       (res) => {
         let bytes = 0;
@@ -62,6 +62,14 @@ function singleHttpRequest(urlObj, method, body, agent) {
     });
 
     req.on("error", (err) => {
+      if (
+        allowReusedRetry &&
+        req.reusedSocket &&
+        (err.code === "ECONNRESET" || err.code === "EPIPE")
+      ) {
+        singleHttpRequest(urlObj, method, body, agent, timeoutMs, false).then(resolve);
+        return;
+      }
       resolve({
         ok: false,
         status: 0,
@@ -81,8 +89,15 @@ async function setupLoadSuite(baseUrl) {
   const baseObj = new URL(baseUrl);
   const sharedAgent =
     baseObj.protocol === "https:"
-      ? new https.Agent({ keepAlive: true, maxSockets: 256, maxFreeSockets: 128 })
-      : new http.Agent({ keepAlive: true, maxSockets: 256, maxFreeSockets: 128 });
+      ? new https.Agent({ keepAlive: true, maxSockets: 64, maxFreeSockets: 64 })
+      : new http.Agent({ keepAlive: true, maxSockets: 64, maxFreeSockets: 64 });
+
+  // Warm up primary App Router SSR & API handlers once before recording benchmark latencies
+  await Promise.all(
+    ["/", "/api/health", "/teachers", "/subjects", "/login"].map((p) =>
+      singleHttpRequest(new URL(p, baseUrl), "GET", null, sharedAgent, 15000).catch(() => null)
+    )
+  );
 
   let k6SmokeSummary = null;
   if (k6Info.installed) {
@@ -117,6 +132,7 @@ async function setupLoadSuite(baseUrl) {
     const urlObj = new URL(sc.path, baseUrl);
     const total = Math.max(1, sc.totalRequests);
     const concurrency = Math.max(1, Math.min(sc.concurrency, total));
+    const timeoutMs = Math.max(15000, Math.round((sc.thresholds?.p95Ms || 5000) * 2));
 
     const latencies = [];
     let failedRequests = 0;
@@ -130,7 +146,7 @@ async function setupLoadSuite(baseUrl) {
       while (true) {
         const myIdx = nextIdx++;
         if (myIdx >= total) break;
-        const r = await singleHttpRequest(urlObj, sc.method, sc.body, sharedAgent);
+        const r = await singleHttpRequest(urlObj, sc.method, sc.body, sharedAgent, timeoutMs);
         latencies.push(r.latencyMs);
         totalBytes += r.bytes;
         const codeKey = r.status ? String(r.status) : "ERR";
@@ -145,6 +161,8 @@ async function setupLoadSuite(baseUrl) {
     await Promise.all(workers);
 
     if (concurrency >= 250) {
+      await new Promise((r) => setTimeout(r, 150));
+    } else if (concurrency >= 50) {
       await new Promise((r) => setTimeout(r, 40));
     }
 

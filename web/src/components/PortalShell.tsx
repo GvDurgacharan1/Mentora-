@@ -47,6 +47,7 @@ import {
 import { onAuthStateChanged, signOut } from "firebase/auth";
 import { getFirebaseAuth, syncFirebaseSessionCookie } from "@/lib/firebase/client";
 import { useTheme } from "./ThemeProvider";
+import { PortalAiAssistant } from "./PortalAiAssistant";
 import type { NotificationItem, Profile, UserRole } from "@/types/database";
 
 const ICON_MAP = {
@@ -105,13 +106,11 @@ const ROLE_NAVS: Record<UserRole, NavItem[]> = {
     { href: "/student/payments", label: "Payments", icon: "CreditCard" },
     { href: "/student/reviews", label: "Reviews", icon: "Star" },
     { href: "/student/notifications", label: "Notifications", icon: "Bell" },
-    { href: "/student/profile", label: "Profile", icon: "User" },
     { href: "/student/settings", label: "Settings", icon: "Settings" },
     { href: "/student/support", label: "Support", icon: "HelpCircle" },
   ],
   teacher: [
     { href: "/teacher/dashboard", label: "Dashboard", icon: "LayoutDashboard" },
-    { href: "/teacher/profile", label: "My Profile", icon: "User" },
     { href: "/teacher/subjects", label: "My Subjects", icon: "BookOpen" },
     { href: "/teacher/availability", label: "Availability", icon: "Clock" },
     { href: "/teacher/requests", label: "Booking Requests", icon: "CalendarCheck" },
@@ -393,25 +392,6 @@ export function PortalShell({
         </nav>
       </div>
 
-      <div className="mt-4 border-t border-slate-100 pt-4 dark:border-slate-800">
-        {!isCompact && (
-          <div className="mb-3 rounded-xl bg-blue-50/70 p-3 dark:bg-slate-900">
-            <div className="truncate text-sm font-semibold text-slate-900 dark:text-white">
-              {profile.full_name || profile.email}
-            </div>
-            <div className="truncate text-xs text-slate-500 dark:text-slate-400">{profile.email}</div>
-          </div>
-        )}
-        <button
-          type="button"
-          onClick={handleSignOut}
-          title={isCompact ? "Sign Out" : undefined}
-          className="flex w-full items-center justify-center gap-2 rounded-xl border border-red-200 px-3 py-2 text-sm font-semibold text-red-600 transition hover:bg-red-50 dark:border-red-900/60 dark:text-red-400 dark:hover:bg-red-950/50"
-        >
-          <LogOut className="h-4 w-4" />
-          {!isCompact && <span>Sign Out</span>}
-        </button>
-      </div>
     </div>
   );
 
@@ -555,8 +535,11 @@ export function PortalShell({
                 aria-expanded={profileOpen}
                 className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white py-1 pl-1.5 pr-2.5 text-left transition hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800"
               >
-                <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-br from-blue-700 to-purple-600 text-xs font-bold text-white">
-                  {(profile.full_name || profile.email).charAt(0).toUpperCase()}
+                <div className="flex h-7 w-7 items-center justify-center overflow-hidden rounded-lg bg-gradient-to-br from-blue-700 to-purple-600 text-xs font-bold text-white">
+                  {profile.avatar_url ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img src={profile.avatar_url} alt="" className="h-full w-full object-cover" />
+                  ) : (profile.full_name || profile.email).charAt(0).toUpperCase()}
                 </div>
                 <div className="hidden sm:block">
                   <div className="max-w-[110px] truncate text-xs font-bold text-slate-800 dark:text-slate-100">
@@ -632,6 +615,9 @@ export function PortalShell({
           </div>
         )}
       </div>
+      {(profile.role === "student" || profile.role === "teacher") && (
+        <PortalAiAssistant role={profile.role} profileId={profile.id} />
+      )}
     </div>
   );
 }

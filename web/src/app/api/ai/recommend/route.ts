@@ -23,6 +23,9 @@ export async function POST(request: Request) {
   if (!session.uid) {
     return NextResponse.json({ error: "Authentication required" }, { status: 401 });
   }
+  if (session.profile?.role !== "student") {
+    return NextResponse.json({ error: "Teacher recommendations are available in the student portal." }, { status: 403 });
+  }
 
   const aiConfig = getServerAiConfig();
   if (!aiConfig.enabled) {

@@ -3,6 +3,40 @@ import { getAdminDb } from "@/lib/firebase/admin";
 import { COLLECTIONS } from "@/lib/firebase/collections";
 import { getVerifiedServerSession } from "@/lib/firebase/session";
 import { buildConversationId } from "@/lib/firebase/transactions";
+import { hydrateConversations } from "@/lib/firebase/serverStore";
+import type { Conversation } from "@/types/database";
+
+function jsonNoStore(body: unknown, status = 200) {
+  return NextResponse.json(body, {
+    status,
+    headers: { "Cache-Control": "private, no-store, max-age=0" },
+  });
+}
+
+export async function GET(request: Request) {
+  const session = await getVerifiedServerSession(request);
+  if (!session.uid || !session.profile || session.profile.id !== session.uid || session.profile.status === "suspended") {
+    return jsonNoStore({ error: "Authentication required" }, 401);
+  }
+
+  const db = getAdminDb();
+  if (!db) return jsonNoStore({ error: "Chat is unavailable" }, 503);
+  try {
+    const participantFields = session.profile.role === "admin" ? ["student_id", "teacher_id"] : [session.profile.role === "student" ? "student_id" : "teacher_id"];
+    const snapshots = await Promise.all(participantFields.map((field) => db.collection(COLLECTIONS.CONVERSATIONS)
+      .where(field, "==", session.uid)
+      .get()));
+    const conversations = snapshots.flatMap((snapshot) => snapshot.docs)
+      .filter((item, index, all) => all.findIndex((candidate) => candidate.id === item.id) === index)
+      .map((item) => ({ id: item.id, ...item.data() }) as Conversation)
+      .sort((a, b) => String(b.last_message_at || "").localeCompare(String(a.last_message_at || "")))
+      .slice(0, 100);
+    return jsonNoStore({ ok: true, conversations: await hydrateConversations(db, conversations) });
+  } catch (error) {
+    console.error("[conversations] list failed:", error);
+    return jsonNoStore({ error: "Could not refresh conversations" }, 500);
+  }
+}
 
 /**
  * Creates or retrieves a deterministic 1-to-1 conversation and initializes
@@ -32,7 +66,19 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Forbidden conversation participant" }, { status: 403 });
     }
 
-    const convId = buildConversationId(sId, tId);
+    let bookingStatus: string | null = null;
+    const normalizedBookingId = bookingId ? String(bookingId) : null;
+    if (normalizedBookingId) {
+      const bookingSnap = await db.collection(COLLECTIONS.BOOKINGS).doc(normalizedBookingId).get();
+      if (!bookingSnap.exists) return NextResponse.json({ error: "Booking not found" }, { status: 404 });
+      const booking = bookingSnap.data()!;
+      if (booking.student_id !== sId || booking.teacher_id !== tId) {
+        return NextResponse.json({ error: "Booking participants do not match this conversation" }, { status: 403 });
+      }
+      bookingStatus = String(booking.status || "");
+    }
+
+    const convId = buildConversationId(sId, tId, normalizedBookingId);
     const now = new Date().toISOString();
 
     const convRef = db.collection(COLLECTIONS.CONVERSATIONS).doc(convId);
@@ -43,7 +89,9 @@ export async function POST(request: Request) {
         id: convId,
         student_id: sId,
         teacher_id: tId,
-        booking_id: bookingId,
+        booking_id: normalizedBookingId,
+        chat_locked: ["completed", "cancelled", "rejected", "no_show"].includes(bookingStatus || ""),
+        ...(bookingStatus === "completed" ? { chat_lock_reason: "This class is complete. Book another class with this teacher to open a new chat." } : {}),
         last_message_at: now,
         last_message_preview: "Conversation started",
         created_at: now,

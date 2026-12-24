@@ -87,7 +87,7 @@ const PUBLIC_NAV_ROUTES = [
   { route: "/register/student", h1Contains: "Student Registration", label: "Student Register" },
   { route: "/register/teacher", h1Contains: "Teacher Onboarding", label: "Teacher Register" },
   { route: "/forgot-password", h1Contains: "Forgot Password", label: "Forgot Password" },
-  { route: "/admin/login", h1Contains: "Admin Portal Sign In", label: "Admin Login" },
+  { route: "/admin/login", h1Contains: "Welcome Back", label: "Admin Login" },
 ];
 
 const ACCESSIBILITY_ROUTES = [

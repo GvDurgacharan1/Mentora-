@@ -84,7 +84,7 @@ function LoginFormContent() {
           ? "/teacher/dashboard"
           : "/student/dashboard");
 
-    router.push(destination);
+    router.replace(destination);
   };
 
   const handleLogin = async (e: React.FormEvent) => {

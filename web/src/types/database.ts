@@ -256,6 +256,8 @@ export interface Conversation {
   student_id: string;
   teacher_id: string;
   booking_id?: string | null;
+  chat_locked?: boolean;
+  chat_lock_reason?: string | null;
   last_message_at: string;
   last_message_preview: string;
   student?: Profile;
@@ -273,6 +275,7 @@ export interface Message {
   id: string;
   conversation_id: string;
   sender_id: string;
+  sender_role?: UserRole;
   content: string;
   message_type: "text" | "file" | "image" | "booking_event";
   attachment_path: string | null;

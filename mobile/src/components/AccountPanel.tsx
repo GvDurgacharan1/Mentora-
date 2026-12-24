@@ -1,9 +1,10 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { Alert, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import * as Notifications from "expo-notifications";
-import { Bell, Moon, Sun } from "lucide-react-native";
+import * as ImagePicker from "expo-image-picker";
+import { Bell, Camera, Moon, Sun } from "lucide-react-native";
 import { doc, setDoc, updateDoc } from "firebase/firestore";
-import { callMentoraApi, COLLECTIONS, firestoreDb } from "@/lib/firebase";
+import { callMentoraApi, COLLECTIONS, firestoreDb, resolveStorageUrl, uploadBlobToStorage } from "@/lib/firebase";
 import { useAuth } from "@/context/AuthContext";
 import { useMentoraTheme } from "@/constants/mentoraTheme";
 import { Card, PrimaryButton, StatusPill } from "./MentoraUI";
@@ -28,6 +29,8 @@ export function AccountPanel({ extraSection, initialSection = "settings", standa
   const [fullName, setFullName] = useState(profile?.full_name || "");
   const [phone, setPhone] = useState(profile?.phone || "");
   const [bio, setBio] = useState(profile?.bio || "");
+  const [avatarUrl, setAvatarUrl] = useState(profile?.avatar_url || "");
+  const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const [notifications, setNotifications] = useState<NotificationRow[]>([]);
   const [ticketSubject, setTicketSubject] = useState("");
   const [ticketBody, setTicketBody] = useState("");
@@ -40,6 +43,8 @@ export function AccountPanel({ extraSection, initialSection = "settings", standa
     const y = event.nativeEvent.layout.y;
     sectionOffsets.current[section] = y;
     if (initialSection === section) {
+      // Section layout events occur after render, so scrolling can safely use the ref here.
+      // eslint-disable-next-line react-hooks/refs
       requestAnimationFrame(() => scrollRef.current?.scrollTo({ y: Math.max(0, y - 8), animated: false }));
     }
   };
@@ -54,11 +59,19 @@ export function AccountPanel({ extraSection, initialSection = "settings", standa
 
   useEffect(() => {
     if (!profile) return;
+    // The profile context is the external source for these editable draft fields.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setFullName(profile.full_name || "");
     setPhone(profile.phone || "");
     setBio(profile.bio || "");
+    setAvatarUrl(profile.avatar_url || "");
 
     let active = true;
+    if (profile.avatar_url) {
+      void resolveStorageUrl(profile.avatar_url).then((url) => {
+        if (active && url) setAvatarUrl(url);
+      });
+    }
     callMentoraApi<{ items?: NotificationRow[] }>("/api/notifications", {}, user)
       .then((response) => {
         if (!active || !response.ok) return;
@@ -84,6 +97,37 @@ export function AccountPanel({ extraSection, initialSection = "settings", standa
       Alert.alert("Error", err instanceof Error ? err.message : "Could not save profile");
     } finally {
       setSaving(false);
+    }
+  };
+
+  const uploadProfilePhoto = async () => {
+    if (!profile) return;
+    const picked = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ["images"],
+      allowsEditing: true,
+      aspect: [1, 1],
+      quality: 0.82,
+    });
+    if (picked.canceled || !picked.assets?.[0]) return;
+    const asset = picked.assets[0];
+    setUploadingAvatar(true);
+    try {
+      const extension = asset.fileName?.split(".").pop() || "jpg";
+      const path = `avatars/${profile.id}/avatar_${Date.now()}.${extension}`;
+      await uploadBlobToStorage(path, asset.uri, asset.mimeType || "image/jpeg");
+      const url = await resolveStorageUrl(path);
+      if (!url) throw new Error("The uploaded photo could not be opened.");
+      await updateDoc(doc(firestoreDb, COLLECTIONS.PROFILES, profile.id), {
+        avatar_url: url,
+        updated_at: new Date().toISOString(),
+      });
+      setAvatarUrl(url);
+      await refreshProfile();
+      Alert.alert("Photo updated", "Your profile photo is now saved.");
+    } catch (error) {
+      Alert.alert("Upload failed", error instanceof Error ? error.message : "Could not upload profile photo.");
+    } finally {
+      setUploadingAvatar(false);
     }
   };
 
@@ -165,6 +209,19 @@ export function AccountPanel({ extraSection, initialSection = "settings", standa
 
         <Card>
           <Text style={[styles.sectionTitle, { color: colors.text }]}>Profile Details</Text>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 12, marginBottom: 12 }}>
+            {avatarUrl ? (
+              <Image source={{ uri: avatarUrl }} style={{ width: 56, height: 56, borderRadius: 18 }} />
+            ) : (
+              <View style={{ width: 56, height: 56, borderRadius: 18, alignItems: "center", justifyContent: "center", backgroundColor: colors.primary }}>
+                <Text style={{ color: "#FFFFFF", fontSize: 20, fontWeight: "800" }}>{(fullName || profile?.email || "M").charAt(0).toUpperCase()}</Text>
+              </View>
+            )}
+            <Pressable disabled={uploadingAvatar} onPress={() => void uploadProfilePhoto()} style={[styles.inlineAction, { opacity: uploadingAvatar ? 0.6 : 1 }]}>
+              <Camera size={15} color={colors.secondary} />
+              <Text style={{ color: colors.secondary, fontSize: 12, fontWeight: "700" }}>{uploadingAvatar ? "Uploading…" : "Upload photo"}</Text>
+            </Pressable>
+          </View>
           <TextInput value={fullName} onChangeText={setFullName} placeholder="Full Name" placeholderTextColor={colors.textMuted} style={[styles.input, { color: colors.text, borderColor: colors.border }]} />
           <TextInput value={phone} onChangeText={setPhone} placeholder="Phone Number" placeholderTextColor={colors.textMuted} style={[styles.input, { color: colors.text, borderColor: colors.border }]} />
           <TextInput value={bio} onChangeText={setBio} placeholder="Bio" placeholderTextColor={colors.textMuted} multiline style={[styles.input, { color: colors.text, borderColor: colors.border, minHeight: 68 }]} />

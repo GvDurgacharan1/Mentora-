@@ -13,23 +13,8 @@ import * as DocumentPicker from "expo-document-picker";
 import * as ImagePicker from "expo-image-picker";
 import { ArrowLeft, Check, CheckCheck, FileText, Image as ImageIcon, Paperclip, Search, Send } from "lucide-react-native";
 import {
-  collection,
-  doc,
-  getDocs,
-  onSnapshot,
-  query,
-  setDoc,
-  updateDoc,
-  where,
-  writeBatch,
-} from "firebase/firestore";
-import {
-  COLLECTIONS,
-  fetchCollectionFiltered,
-  fetchDocsMap,
-  firestoreDb,
-  resolveStorageUrl,
-  uploadBlobToStorage,
+  callMentoraApi,
+  webApiBaseUrl,
 } from "@/lib/firebase";
 import { useAuth } from "@/context/AuthContext";
 import { useMentoraTheme } from "@/constants/mentoraTheme";
@@ -40,6 +25,8 @@ interface ConversationRow {
   student_id: string;
   teacher_id: string;
   booking_id?: string | null;
+  chat_locked?: boolean;
+  chat_lock_reason?: string | null;
   last_message_at: string;
   last_message_preview: string;
   student?: { full_name: string; email: string } | null;
@@ -51,6 +38,7 @@ interface MessageRow {
   id: string;
   conversation_id: string;
   sender_id: string;
+  sender_role?: "student" | "teacher" | "admin";
   content: string;
   message_type: "text" | "file" | "image" | "booking_event";
   attachment_path: string | null;
@@ -60,8 +48,18 @@ interface MessageRow {
   created_at: string;
 }
 
+interface ChatApiResponse {
+  error?: string;
+  conversations?: ConversationRow[];
+  messages?: MessageRow[];
+  message?: MessageRow;
+  peerTyping?: boolean;
+  chatLocked?: boolean;
+  chatLockReason?: string;
+}
+
 export function ChatScreenContent() {
-  const { profile } = useAuth();
+  const { profile, user } = useAuth();
   const { colors } = useMentoraTheme();
   const [conversations, setConversations] = useState<ConversationRow[]>([]);
   const [unreadCounts, setUnreadCounts] = useState<Record<string, number>>({});
@@ -72,151 +70,101 @@ export function ChatScreenContent() {
   const [draft, setDraft] = useState("");
   const [peerTyping, setPeerTyping] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [chatLocked, setChatLocked] = useState(false);
 
-  const channelRef = useRef<null>(null);
   const typingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const hideTypingRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const resolvedImagePathsRef = useRef(new Set<string>());
 
   const loadConversations = useCallback(async () => {
-    if (!profile) return;
-    const roleField = profile.role === "student" ? "student_id" : "teacher_id";
-    const rawConvs = await fetchCollectionFiltered<ConversationRow>(
-      COLLECTIONS.CONVERSATIONS,
-      roleField,
-      profile.id
-    );
-    const peerIds = rawConvs.flatMap((c) => [c.student_id, c.teacher_id]);
-    const bookingIds = rawConvs.map((c) => c.booking_id);
-    const [pMap, bMap] = await Promise.all([
-      fetchDocsMap<{ id: string; full_name: string; email: string }>(COLLECTIONS.PROFILES, peerIds),
-      fetchDocsMap<{ id: string; booking_ref?: string; subject_id?: string }>(
-        COLLECTIONS.BOOKINGS,
-        bookingIds
-      ),
-    ]);
-    const subMap = await fetchDocsMap<{ id: string; name: string }>(
-      COLLECTIONS.SUBJECTS,
-      Object.values(bMap).map((b) => b.subject_id)
-    );
-
-    const hydrated = rawConvs
-      .map((c) => {
-        const bk = c.booking_id ? bMap[c.booking_id] : undefined;
-        return {
-          ...c,
-          student: pMap[c.student_id] ?? null,
-          teacher: pMap[c.teacher_id] ?? null,
-          bookings: bk
-            ? {
-                booking_ref: bk.booking_ref,
-                subjects: bk.subject_id ? subMap[bk.subject_id] ?? null : null,
-              }
-            : null,
-        };
-      })
-      .sort((a, b) => (a.last_message_at < b.last_message_at ? 1 : -1));
-
-    setConversations(hydrated);
-
-    const unreadMap: Record<string, number> = {};
-    await Promise.all(
-      hydrated.map(async (c) => {
-        const snap = await getDocs(
-          query(
-            collection(firestoreDb, COLLECTIONS.MESSAGES),
-            where("conversation_id", "==", c.id),
-            where("is_read", "==", false)
-          )
-        );
-        const count = snap.docs.filter((d) => d.data().sender_id !== profile.id).length;
-        if (count > 0) unreadMap[c.id] = count;
-      })
-    );
-    setUnreadCounts(unreadMap);
-  }, [profile]);
+    if (!profile || !user) return;
+    const response = await callMentoraApi<ChatApiResponse>("/api/conversations", {}, user);
+    if (!response.ok) throw new Error(response.data.error || "Could not load conversations");
+    const rows = response.data.conversations || [];
+    setConversations(rows);
+    setUnreadCounts((current) => Object.fromEntries(rows.map((row) => [row.id, current[row.id] || 0])));
+  }, [profile, user]);
 
   useEffect(() => {
-    setStatusMsg(null);
-    void loadConversations().catch(() => {
-      setStatusMsg("Could not load conversations. Check your connection and sign-in, then retry.");
-    });
+    const initialLoad = setTimeout(() => {
+      void loadConversations().catch(() => {
+        setStatusMsg("Could not load conversations. Check your connection and sign-in, then retry.");
+      });
+    }, 0);
+    return () => clearTimeout(initialLoad);
   }, [loadConversations]);
 
-  const resolveImages = useCallback(async (rows: MessageRow[]) => {
+  useEffect(() => {
+    if (!profile || !user) return;
+    let active = true;
+    const timer = setInterval(() => {
+      if (active) void loadConversations().catch(() => {});
+    }, 10_000);
+    return () => { active = false; clearInterval(timer); };
+  }, [loadConversations, profile, user]);
+
+  const fetchAttachmentUrl = useCallback(async (conversationId: string, path: string) => {
+    const token = user ? await user.getIdToken() : null;
+    const response = await fetch(`${webApiBaseUrl}/api/conversations/${encodeURIComponent(conversationId)}/attachments?path=${encodeURIComponent(path)}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!response.ok) throw new Error("Attachment could not be opened");
+    return response.url;
+  }, [user]);
+
+  const resolveImages = useCallback(async (rows: MessageRow[], conversationId: string) => {
     const imgs = rows.filter((r) => r.message_type === "image" && r.attachment_path);
     if (imgs.length === 0) return;
     const next: Record<string, string> = {};
     for (const r of imgs) {
-      const url = await resolveStorageUrl(r.attachment_path!);
-      if (url) next[r.attachment_path!] = url;
+      if (resolvedImagePathsRef.current.has(r.attachment_path!)) continue;
+      try {
+        const url = await fetchAttachmentUrl(conversationId, r.attachment_path!);
+        resolvedImagePathsRef.current.add(r.attachment_path!);
+        next[r.attachment_path!] = url;
+      } catch {
+        // Keep text and attachment details visible while the image endpoint retries.
+      }
     }
     if (Object.keys(next).length > 0) setImageUrls((prev) => ({ ...prev, ...next }));
-  }, []);
+  }, [fetchAttachmentUrl]);
 
   useEffect(() => {
     if (!activeConv || !profile) return;
-    setPeerTyping(false);
 
-    const markRead = async (list: MessageRow[]) => {
-      const unreadForeign = list.filter((m) => m.sender_id !== profile.id && !m.is_read);
-      if (unreadForeign.length === 0) {
+    let active = true;
+    let loading = false;
+    const refresh = async () => {
+      if (loading) return;
+      loading = true;
+      const response = await callMentoraApi<ChatApiResponse>(`/api/conversations/${encodeURIComponent(activeConv.id)}/messages`, {}, user).catch(() => null);
+      if (active && response?.ok) {
+        const rows = response.data.messages || [];
+        setMessages(rows);
+        setPeerTyping(Boolean(response.data.peerTyping));
+        setChatLocked(Boolean(response.data.chatLocked));
         setUnreadCounts((prev) => ({ ...prev, [activeConv.id]: 0 }));
-        return;
+        setStatusMsg(null);
+        void resolveImages(rows, activeConv.id);
+      } else if (active && response) {
+        setStatusMsg(response.data.error || "Messages are unavailable for this conversation.");
       }
-      const batch = writeBatch(firestoreDb);
-      const now = new Date().toISOString();
-      unreadForeign.forEach((m) => {
-        batch.update(doc(firestoreDb, COLLECTIONS.MESSAGES, m.id), {
-          is_read: true,
-          read_at: now,
-        });
-      });
-      await batch.commit().catch(() => {});
-      setUnreadCounts((prev) => ({ ...prev, [activeConv.id]: 0 }));
+      loading = false;
     };
-
-    const msgsQ = query(
-      collection(firestoreDb, COLLECTIONS.MESSAGES),
-      where("conversation_id", "==", activeConv.id)
-    );
-    const unsubMsgs = onSnapshot(msgsQ, (snapshot) => {
-      const rows = snapshot.docs
-        .map((d) => ({ id: d.id, ...d.data() }) as MessageRow)
-        .sort((a, b) => (a.created_at > b.created_at ? 1 : -1));
-      setMessages(rows);
-      resolveImages(rows);
-      markRead(rows);
-    }, () => {
-      setMessages([]);
-      setStatusMsg("Messages are unavailable for this conversation. Please reopen it or contact support.");
-    });
-
-    const convDocRef = doc(firestoreDb, COLLECTIONS.CONVERSATIONS, activeConv.id);
-    const unsubConv = onSnapshot(convDocRef, (snap) => {
-      const data = snap.data() as { typing_by?: Record<string, string | null> } | undefined;
-      if (data?.typing_by) {
-        const peerTs = Object.entries(data.typing_by).find(([k]) => k !== profile.id)?.[1];
-        const fresh = Boolean(peerTs && Date.now() - Date.parse(peerTs) < 4000);
-        setPeerTyping(fresh);
-      }
-    }, () => {
-      setPeerTyping(false);
-      setStatusMsg("Live conversation updates are unavailable. Please check your sign-in and try again.");
-    });
-
+    void refresh();
+    const timer = setInterval(() => void refresh(), 3_000);
     return () => {
+      active = false;
+      clearInterval(timer);
       if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
-      if (hideTypingRef.current) clearTimeout(hideTypingRef.current);
-      unsubMsgs();
-      unsubConv();
     };
-  }, [activeConv, profile, resolveImages]);
+  }, [activeConv, profile, resolveImages, user]);
 
   const broadcastTyping = (isTyping: boolean) => {
-    if (!activeConv || !profile) return;
-    updateDoc(doc(firestoreDb, COLLECTIONS.CONVERSATIONS, activeConv.id), {
-      [`typing_by.${profile.id}`]: isTyping ? new Date().toISOString() : null,
-    }).catch(() => {});
+    if (!activeConv || !profile || chatLocked) return;
+    void callMentoraApi<ChatApiResponse>(`/api/conversations/${encodeURIComponent(activeConv.id)}/messages`, {
+      method: "PATCH",
+      body: JSON.stringify({ typing: isTyping }),
+    }, user).catch(() => {});
   };
 
   const onDraftChange = (val: string) => {
@@ -229,29 +177,15 @@ export function ChatScreenContent() {
   };
 
   const sendMessage = async () => {
-    if (!draft.trim() || !activeConv || !profile) return;
+    if (!draft.trim() || !activeConv || !profile || chatLocked) return;
     broadcastTyping(false);
     try {
-      const now = new Date().toISOString();
-      const id = `msg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-      const msgDoc: MessageRow = {
-        id,
-        conversation_id: activeConv.id,
-        sender_id: profile.id,
-        content: draft.trim(),
-        message_type: "text",
-        attachment_path: null,
-        attachment_name: null,
-        is_read: false,
-        read_at: null,
-        created_at: now,
-      };
-      await setDoc(doc(firestoreDb, COLLECTIONS.MESSAGES, id), msgDoc);
-      await updateDoc(doc(firestoreDb, COLLECTIONS.CONVERSATIONS, activeConv.id), {
-        last_message_at: now,
-        last_message_preview: msgDoc.content,
-        updated_at: now,
-      }).catch(() => {});
+      const response = await callMentoraApi<ChatApiResponse>(`/api/conversations/${encodeURIComponent(activeConv.id)}/messages`, {
+        method: "POST",
+        body: JSON.stringify({ content: draft.trim() }),
+      }, user);
+      if (!response.ok || !response.data.message) throw new Error(response.data.error || "Could not send message");
+      setMessages((current) => [...current.filter((item) => item.id !== response.data.message!.id), response.data.message!]);
       setDraft("");
     } catch (err) {
       setStatusMsg(err instanceof Error ? err.message : "Could not send message");
@@ -259,31 +193,19 @@ export function ChatScreenContent() {
   };
 
   const uploadUri = async (uri: string, name: string, mime: string, messageType: "image" | "file") => {
-    if (!activeConv || !profile) return;
+    if (!activeConv || !profile || chatLocked) return;
     try {
-      const path = `chat-attachments/${activeConv.id}/${Date.now()}_${name.replace(/\s+/g, "_")}`;
-      await uploadBlobToStorage(path, uri, mime || "application/octet-stream");
-      const now = new Date().toISOString();
-      const id = `msg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-      const inserted: MessageRow = {
-        id,
-        conversation_id: activeConv.id,
-        sender_id: profile.id,
-        content: draft.trim() || `Shared ${name}`,
-        message_type: messageType,
-        attachment_path: path,
-        attachment_name: name,
-        is_read: false,
-        read_at: null,
-        created_at: now,
-      };
-      await setDoc(doc(firestoreDb, COLLECTIONS.MESSAGES, id), inserted);
-      await updateDoc(doc(firestoreDb, COLLECTIONS.CONVERSATIONS, activeConv.id), {
-        last_message_at: now,
-        last_message_preview: inserted.content,
-        updated_at: now,
-      }).catch(() => {});
-      resolveImages([inserted]);
+      const form = new FormData();
+      form.append("file", { uri, name, type: mime || (messageType === "image" ? "image/jpeg" : "application/octet-stream") } as unknown as Blob);
+      form.append("content", draft.trim());
+      const response = await callMentoraApi<ChatApiResponse>(`/api/conversations/${encodeURIComponent(activeConv.id)}/attachments`, {
+        method: "POST",
+        body: form,
+      }, user);
+      if (!response.ok || !response.data.message) throw new Error(response.data.error || "Upload failed");
+      const inserted = response.data.message;
+      setMessages((current) => [...current.filter((item) => item.id !== inserted.id), inserted]);
+      if (inserted.attachment_path && inserted.message_type === "image") void resolveImages([inserted], activeConv.id);
       setDraft("");
     } catch (err) {
       setStatusMsg(err instanceof Error ? err.message : "Upload failed");
@@ -308,8 +230,13 @@ export function ChatScreenContent() {
   };
 
   const openAttachment = async (path: string) => {
-    const url = await resolveStorageUrl(path);
-    if (url) Linking.openURL(url);
+    if (!activeConv) return;
+    try {
+      const url = await fetchAttachmentUrl(activeConv.id, path);
+      await Linking.openURL(url);
+    } catch {
+      setStatusMsg("Attachment could not be opened. Please try again.");
+    }
   };
 
   const filteredConversations = useMemo(() => {
@@ -352,7 +279,7 @@ export function ChatScreenContent() {
               const peer = profile?.role === "student" ? item.teacher : item.student;
               const unread = unreadCounts[item.id] ?? 0;
               return (
-                <Pressable onPress={() => setActiveConv(item)}>
+                <Pressable onPress={() => { setPeerTyping(false); setChatLocked(Boolean(item.chat_locked)); setActiveConv(item); }}>
                   <Card>
                     <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
                       <Text style={[styles.peerName, { color: colors.text }]}>{peer?.full_name || peer?.email || "User"}</Text>
@@ -364,7 +291,7 @@ export function ChatScreenContent() {
                     </View>
                     {item.bookings?.booking_ref && (
                       <Text style={{ color: colors.purple, fontSize: 11, fontWeight: "700", marginTop: 2 }}>
-                        {item.bookings.booking_ref} • {item.bookings.subjects?.name || "Session"}
+                        {item.bookings.booking_ref} • {item.bookings.subjects?.name || "Session"}{item.chat_locked ? " • Chat closed" : ""}
                       </Text>
                     )}
                     <Text style={[styles.preview, { color: colors.textMuted }]} numberOfLines={1}>
@@ -390,12 +317,13 @@ export function ChatScreenContent() {
         <View style={{ flex: 1 }}>
           <Text style={[styles.peerName, { color: colors.text }]}>{peer?.full_name || "Conversation"}</Text>
           <Text style={{ fontSize: 11, color: peerTyping ? colors.secondary : colors.success }}>
-            {peerTyping ? "Typing..." : activeConv.bookings?.booking_ref ? `Booking ${activeConv.bookings.booking_ref}` : "Realtime Connected"}
+            {peerTyping ? "Typing..." : chatLocked ? "Class complete · chat closed" : activeConv.bookings?.booking_ref ? `Booking ${activeConv.bookings.booking_ref}` : "Connected"}
           </Text>
         </View>
       </View>
 
       {statusMsg && <Text style={{ color: colors.error, fontSize: 12, paddingVertical: 4 }}>{statusMsg}</Text>}
+      {chatLocked && <Text style={{ color: colors.textMuted, fontSize: 12, paddingVertical: 8 }}>{activeConv.chat_lock_reason || "This class is complete. Book another class with this teacher to open a new chat."}</Text>}
 
       <FlatList
         data={messages}
@@ -407,6 +335,9 @@ export function ChatScreenContent() {
           return (
             <View style={{ alignItems: mine ? "flex-end" : "flex-start" }}>
               <View style={[styles.bubble, { backgroundColor: mine ? colors.secondary : colors.surfaceVariant }]}>
+                <Text style={{ color: mine ? "#DBEAFE" : colors.textMuted, fontSize: 10, fontWeight: "700", marginBottom: 3 }}>
+                  {item.sender_role === "admin" ? "Admin" : item.sender_role === "teacher" ? "Faculty" : item.sender_role === "student" ? "Student" : item.sender_id === activeConv.teacher_id ? "Faculty" : item.sender_id === activeConv.student_id ? "Student" : "Admin"}
+                </Text>
                 {imgUri && (
                   <Pressable onPress={() => item.attachment_path && openAttachment(item.attachment_path)}>
                     <Image source={{ uri: imgUri }} style={{ width: 180, height: 120, borderRadius: 10, marginBottom: 6 }} />
@@ -436,20 +367,21 @@ export function ChatScreenContent() {
       />
 
       <View style={styles.inputRow}>
-        <Pressable onPress={pickImage} style={[styles.iconBtn, { borderColor: colors.border, backgroundColor: colors.surface }]}>
+        <Pressable disabled={chatLocked} onPress={pickImage} style={[styles.iconBtn, { borderColor: colors.border, backgroundColor: colors.surface, opacity: chatLocked ? 0.45 : 1 }]}>
           <ImageIcon color={colors.text} size={18} />
         </Pressable>
-        <Pressable onPress={attachFile} style={[styles.iconBtn, { borderColor: colors.border, backgroundColor: colors.surface }]}>
+        <Pressable disabled={chatLocked} onPress={attachFile} style={[styles.iconBtn, { borderColor: colors.border, backgroundColor: colors.surface, opacity: chatLocked ? 0.45 : 1 }]}>
           <Paperclip color={colors.text} size={18} />
         </Pressable>
         <TextInput
           value={draft}
+          editable={!chatLocked}
           onChangeText={onDraftChange}
           placeholder="Message..."
           placeholderTextColor={colors.textMuted}
           style={[styles.input, { color: colors.text, borderColor: colors.border, backgroundColor: colors.surface }]}
         />
-        <Pressable onPress={sendMessage} style={[styles.sendBtn, { backgroundColor: colors.secondary }]}>
+        <Pressable disabled={chatLocked} onPress={sendMessage} style={[styles.sendBtn, { backgroundColor: colors.secondary, opacity: chatLocked ? 0.45 : 1 }]}>
           <Send color="#FFFFFF" size={18} />
         </Pressable>
       </View>
