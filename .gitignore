@@ -8,6 +8,7 @@ tests/test-reports/.cache/
 
 # Next.js
 web/.next/
+web/.next-mentora-dev/
 web/out/
 web/build/
 
@@ -16,25 +17,36 @@ mobile/.expo/
 mobile/dist/
 mobile/web-build/
 *.jks
+*.keystore
 *.p8
 *.p12
 *.key
+*.pem
 *.mobileprovision
 *.orig.*
 
 # Android / Gradle
 android/.gradle/
+android/.kotlin/
 android/build/
 android/app/build/
+android/app/release/
 android/local.properties
+google-services.json
+GoogleService-Info.plist
 *.iml
 .idea/
 
-# Env files
+# Env files, API keys & service account credentials
 .env
-.env.local
-.env.*.local
+.env.*
+.env*.local
 *.env
+!.env.example
+*firebase-adminsdk*.json
+service-account*.json
+serviceAccount*.json
+*credentials*.json
 
 # OS & Logs
 .DS_Store

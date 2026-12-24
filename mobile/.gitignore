@@ -30,13 +30,21 @@ yarn-error.*
 .DS_Store
 *.pem
 
-# local env files
+# local env files (allow safe template only)
+.env
+.env.*
 .env*.local
+*.env
+!.env.example
+*.keystore
+google-services.json
+GoogleService-Info.plist
+*firebase-adminsdk*.json
+service-account*.json
+serviceAccount*.json
 
 # typescript
 *.tsbuildinfo
-
-example
 
 # generated native folders
 /ios
